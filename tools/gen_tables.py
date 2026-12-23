@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Generate src/aot_tables.inc from checkouts of oven-sh/WebKit.
+
+An image refers to shared stubs, runtime operations and program tables by enum
+value, so their names have to come from the engine's sources. The enums are not
+covered by the image format version: they can move whenever a stub family or an
+operation is added. The loader therefore validates a table against the image
+before it trusts the names (see select_tables() in src/aot_image.cpp).
+
+Usage:
+  gen_tables.py <format version>=<WebKit>/Source/JavaScriptCore/aot ... > src/aot_tables.inc
+
+Needs a C preprocessor (`cpp`, or $CPP).
+
+The tables in the repository are from these commits of oven-sh/WebKit:
+  6  6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92
+  8  30fda2041ad716a800f28052693172d0655822e1
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+# Constants of stubs/AOTConvention.h that bound the `count` axis of a family.
+# Where x86-64 and ARM64 differ this is the larger one: it only validates keys.
+CONSTANTS = {
+    "N": 8,
+    "StubKey::maxCount": 63,
+    "ClosureRequest::maxNumberOfCaptures": 4,
+    "ClosureRequest::maxSlimClosureCaptures": 8,
+    "maxArrayElementsInRegisters": 4,
+}
+
+STUB_ROWS = """
+#define v(Name, Linkage, forms, axes, minCount, maxCount, isas, frameless, reg, binding, ...) \
+    @Name;forms;axes;minCount;maxCount;binding@
+#define AOT_STUB_FRONT_END(Operation, Family) %Raw##Operation%
+#include "AOTStubFamilies.def"
+"""
+
+
+def without_comments(text: str) -> str:
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def evaluate(expression: str) -> int:
+    for name in sorted(CONSTANTS, key=len, reverse=True):
+        expression = re.sub(rf"(?<![\w:]){re.escape(name)}(?!\w)", str(CONSTANTS[name]), expression)
+    if not re.fullmatch(r"[\d+\-* ]+", expression):
+        sys.exit(f"unknown constant in a stub family: {expression!r}; add it to CONSTANTS")
+    return eval(expression)
+
+
+def read_stub_families(aot: Path):
+    cpp = shlex.split(os.environ.get("CPP", "cpp"))
+    text = subprocess.run(
+        [*cpp, "-P", "-I", str(aot / "stubs"), "-"], input=STUB_ROWS, capture_output=True, text=True, check=True
+    ).stdout
+    families = []
+    for row in re.findall(r"@([^@]*)@", text.replace("\n", " ")):
+        name, forms, axes, least, most, binding = (column.strip() for column in row.split(";"))
+        families.append(
+            {
+                "name": name,
+                "forms": [form.strip() for form in forms[1:-1].split(",") if form.strip()],
+                "min": evaluate(least),
+                "max": evaluate(most),
+                "counted": "CountAxis" in axes,
+                "noreturn": "NeverReturns" in axes,
+                "operation": binding == "OperationOffset",
+                "immediate": "ImmediateAxis" in axes,
+            }
+        )
+    return families, re.findall(r"%\s*(\w+)\s*%", text)
+
+
+def read_macro(text: str, name: str) -> list[str]:
+    body = re.search(rf"#define {name}\([^)]*\)[ \t]*\\\n((?:[^\n]*\\\n)*[^\n]*)", text)
+    if not body:
+        sys.exit(f"no macro {name}")
+    return re.findall(r"\b(?:v|reserved)\((\w+)", body[1])
+
+
+def read_runtime_entries(aot: Path, front_ends: list[str]) -> list[str]:
+    cmake = (aot / "ir/AOTSchemaFiles.cmake").read_text()
+    inputs = cmake.split("JavaScriptCore_AOT_SCHEMA_INPUTS", 1)[1].split(")", 1)[0]
+    operations = []
+    for file in re.findall(r"aot/(\S+\.def)", inputs):
+        for names in re.findall(
+            r"^runtime\s+(\w+(?:\s*,\s*\w+)*)\s*:", without_comments((aot / file).read_text()), flags=re.M
+        ):
+            operations += ["operationAOT" + name.strip() for name in names.split(",")]
+    table = without_comments((aot / "runtime/AOTRuntimeTable.h").read_text())
+    for macro in ("OPERATION_OUTSIDE_SCHEMA", "THUNK", "POINTER"):
+        operations += read_macro(table, f"FOR_EACH_AOT_{macro}")
+    return operations + front_ends
+
+
+def read_program_tables(aot: Path) -> list[str]:
+    names = []
+    for file, group in (
+        ("object/AOTProgramTables.h", "OBJECT"),
+        ("object/AOTFunctionData.h", "FUNCTION"),
+        ("runtime/AOTOperationData.h", "OPERATION"),
+        ("runtime/AOTModuleData.h", "MODULE"),
+    ):
+        names += read_macro(without_comments((aot / file).read_text()), f"FOR_EACH_AOT_{group}_PROGRAM_TABLE")
+    return names
+
+
+def emit_strings(name: str, strings: list[str]) -> None:
+    if not name.startswith("forms") and len(set(strings)) != len(strings):
+        sys.exit(f"{name} has the same enumerator twice")
+    print(f"inline constexpr std::string_view {name}[] = {{")
+    for string in strings:
+        print(f'    "{string}",')
+    print("};\n")
+
+
+def main(arguments: list[str]) -> None:
+    if not arguments or not all(re.fullmatch(r"\d+=.+", argument) for argument in arguments):
+        sys.exit(__doc__)
+    print("// Generated by tools/gen_tables.py from oven-sh/WebKit. Do not edit.\n")
+    versions = []
+    for argument in arguments:
+        version, _, root = argument.partition("=")
+        aot = Path(root)
+        families, front_ends = read_stub_families(aot)
+        versions.append(version)
+        emit_strings(f"forms_v{version}", [form for family in families for form in family["forms"]])
+        print(f"inline constexpr StubFamily families_v{version}[] = {{")
+        first = 0
+        for family in families:
+            flags = [
+                f"StubFamily::{flag}"
+                for flag, key in (
+                    ("counted", "counted"),
+                    ("noreturn", "noreturn"),
+                    ("takes_immediate", "immediate"),
+                    ("immediate_is_operation", "operation"),
+                )
+                if family[key]
+            ]
+            count = len(family["forms"])
+            print(
+                f'    {{"{family["name"]}", {first}, {count}, {family["min"]}, {family["max"]}, {" | ".join(flags) or 0}}},'
+            )
+            first += count
+        print("};\n")
+        emit_strings(f"entries_v{version}", read_runtime_entries(aot, front_ends))
+        emit_strings(f"program_tables_v{version}", read_program_tables(aot))
+    print("inline constexpr EngineTables engine_tables[] = {")
+    for v in versions:
+        print(f"    {{{v}, families_v{v}, forms_v{v}, entries_v{v}, program_tables_v{v}}},")
+    print("};")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

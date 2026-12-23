@@ -1,0 +1,18 @@
+# Build output
+/build/
+/CMakeUserPresets.json
+/compile_commands.json
+/.cache/
+__pycache__/
+
+# IDA databases, and the files of a database that is open
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+
+# Images cut out of executables
+*.bin

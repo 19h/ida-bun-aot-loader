@@ -377,6 +377,8 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
         if (architecture > static_cast<uint8_t>(Architecture::X86_64))
             fail("unknown architecture {}", architecture);
         header.architecture = static_cast<Architecture>(architecture);
+        header.reference_width = load_from<uint8_t>(bytes, 91);
+        header.cage_shift = load_from<uint32_t>(bytes, 104);
         header.position_independent = load_from<uint8_t>(bytes, 93);
 
         if (header.size > available)
@@ -425,7 +427,8 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
                 && word(3) <= word(4)
                 && word(3) <= header.section(Section::Identifiers).size
                 && uint64_t { word(5) } * 4 <= header.section(Section::Strings).size
-                && uint64_t { word(7) } * 4 <= header.section(Section::StringConstants).size
+                && uint64_t { word(7) } * 8 <= header.section(Section::StringConstants).size
+                && header.section(Section::StringConstants).size % 4 == 0
                 && word(0) * size_of_stub_address <= header.section(Section::StubAddresses).size) {
                 header.entries_used_words = words;
                 header.stubs_found_by_key = word(0);
@@ -503,10 +506,19 @@ std::expected<Image, std::string> Image::create(std::vector<uint8_t> metadata, u
 
 // ---- Strings (image/AOTImageText.cpp) ----------------------------------------
 
-std::string Image::text(uint64_t offset, uint64_t length, bool is_16bit) const
+TextRange Image::text_range(uint64_t offset, uint64_t length, bool is_16bit) const
 {
+    uint64_t size = length * (is_16bit ? 2 : 1);
+    return { section_offset(Section::Text, offset, size), static_cast<uint32_t>(size), is_16bit };
+}
+
+std::string Image::decode(const Location& location) const
+{
+    if (!location.range)
+        return coded_text(location.code);
+    auto [start, size, is_16bit] = *location.range;
+    uint64_t length = is_16bit ? size / 2 : size;
     std::string result;
-    uint64_t start = section_offset(Section::Text, offset, length * (is_16bit ? 2 : 1));
     if (!is_16bit) {
         for (uint8_t byte : std::span(m_bytes).subspan(start, length))
             append_utf8(result, byte);
@@ -557,15 +569,15 @@ std::string Image::coded_text(uint32_t number) const
     return result;
 }
 
-std::string Image::long_string(uint64_t number, bool is_16bit) const
+TextRange Image::long_string(uint64_t number, bool is_16bit) const
 {
     uint32_t place = section_word(Section::LongStrings, number);
     if (uint32_t length = place & 0xff)
-        return text(place >> 8, length, is_16bit);
-    return text(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
+        return text_range(place >> 8, length, is_16bit);
+    return text_range(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
 }
 
-std::string Image::string_of_header(uint32_t number) const
+TextRange Image::string_of_header(uint32_t number) const
 {
     if (number >= m_header.end_of_string_headers)
         fail("string header {} of {}", number, m_header.end_of_string_headers);
@@ -577,7 +589,7 @@ std::string Image::string_of_header(uint32_t number) const
             return {};
         bool is_16bit = flags >> 24 & 1;
         if (uint32_t length = place & 0xff)
-            return text(place >> 8, length, is_16bit);
+            return text_range(place >> 8, length, is_16bit);
         return long_string(place >> 8, is_16bit);
     }
     // A WTF::StringImpl: refCount, length, characters, hashAndFlags.
@@ -586,29 +598,65 @@ std::string Image::string_of_header(uint32_t number) const
     if (!length)
         return {};
     uint64_t characters = load<uint64_t>(header + 8) - (m_header.address + m_header.section(Section::Text).offset);
-    return text(characters, length, !(load<uint32_t>(header + 16) & 4));
+    return text_range(characters, length, !(load<uint32_t>(header + 16) & 4));
+}
+
+Image::Location Image::locate_word(uint32_t bits) const
+{
+    StringWord word { bits };
+    if (!bits)
+        fail("missing string word");
+    if (!word.has_no_header())
+        return { "header", string_of_header(word.number()) };
+    if (word.is_placed()) {
+        if (word.number() >= m_header.placed_constants)
+            fail("placed string {} of {}", word.number(), m_header.placed_constants);
+        uint32_t place = section_word(Section::StringConstants, word.number());
+        return { "placed", text_range(place >> 7, place & 127, word.is_16bit()) };
+    }
+    if (word.is_coded())
+        return { "coded", std::nullopt, word.number() };
+    return { "long", long_string(word.number(), word.is_16bit()) };
 }
 
 std::optional<std::string> Image::string(uint32_t id) const
 {
     if (id < m_header.end_of_identifiers)
-        return id ? std::optional(string_of_header(id)) : std::nullopt;
+        return id ? std::optional(decode({ "header", string_of_header(id) })) : std::nullopt;
     id -= m_header.end_of_identifiers;
     if (id >= m_header.string_words)
         return coded_text(id - m_header.string_words);
+    uint32_t bits = section_word(Section::Strings, id);
+    return bits ? std::optional(decode(locate_word(bits))) : std::nullopt;
+}
 
-    StringWord word { section_word(Section::Strings, id) };
-    if (!word.bits)
-        return std::nullopt;
-    if (!word.has_no_header())
-        return string_of_header(word.number());
-    if (word.is_placed()) {
-        uint32_t place = section_word(Section::StringConstants, word.number());
-        return text(place >> 7, place & 127, word.is_16bit());
+uint32_t Image::constant_count() const
+{
+    return m_header.section(Section::StringConstants).size / 4 - m_header.placed_constants;
+}
+
+Image::Location Image::locate_constant(uint32_t index) const
+{
+    if (index >= constant_count())
+        fail("string constant {} of {}", index, constant_count());
+    uint32_t bits = section_word(Section::StringConstants, index);
+    if (index >= m_header.placed_constants)
+        return locate_word(bits);
+    // ImageStringWord::ofPlacedConstant has no is16Bit flag.
+    if ((bits & 127) < 2)
+        fail("invalid placed string length {}", bits & 127);
+    return { "placed", text_range(bits >> 7, bits & 127, false) };
+}
+
+std::expected<StringConstant, std::string> Image::string_constant(uint32_t index) const
+{
+    try {
+        Location location = locate_constant(index);
+        uint64_t offset = section_offset(Section::StringConstants, uint64_t { index } * 4, 4);
+        return StringConstant { decode(location), location.storage, offset, location.range };
+    } catch (const FormatError& error) {
+        return std::unexpected(error.what());
     }
-    if (word.is_coded())
-        return coded_text(word.number());
-    return long_string(word.number(), word.is_16bit());
 }
 
 // ---- Program tables (object/AOTProgramTables.h) ------------------------------
@@ -1059,50 +1107,25 @@ std::vector<ProgramTable> Image::program_tables() const
 
 std::vector<TextRange> Image::texts() const
 {
-    const Range& section = m_header.section(Section::Text);
     std::vector<TextRange> ranges;
-    auto add = [&](uint64_t offset, uint64_t length, bool is_16bit) {
-        uint64_t size = length * (is_16bit ? 2 : 1);
-        if (size && offset < section.size && size <= section.size - offset)
-            ranges.push_back({ section.offset + offset, static_cast<uint32_t>(size), is_16bit });
-    };
-    auto add_long = [&](uint64_t number, bool is_16bit) {
-        uint32_t place = section_word(Section::LongStrings, number);
-        if (uint32_t length = place & 0xff)
-            add(place >> 8, length, is_16bit);
-        else
-            add(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
-    };
-    try {
-        for (uint64_t number = 1; number < m_header.end_of_string_headers; ++number) {
-            if (m_header.position_independent) {
-                uint64_t record = section_offset(Section::StringHeaders, number * size_of_string_record, size_of_string_record);
-                uint32_t place = load<uint32_t>(record);
-                bool is_16bit = load<uint32_t>(record + 4) >> 24 & 1;
-                if (!load<uint32_t>(record + 4))
-                    continue;
-                if (place & 0xff)
-                    add(place >> 8, place & 0xff, is_16bit);
-                else
-                    add_long(place >> 8, is_16bit);
-                continue;
+    auto collect = [&](uint32_t count, auto locate) {
+        for (uint32_t i = 0; i < count; ++i) {
+            try {
+                if (auto range = locate(i); range && range->size)
+                    ranges.push_back(*range);
+            } catch (const FormatError&) {
+                // A damaged record must not hide the rest of the table.
             }
-            uint64_t header = section_offset(Section::StringHeaders, number * size_of_string_header, size_of_string_header);
-            add(load<uint64_t>(header + 8) - (m_header.address + section.offset), load<uint32_t>(header + 4), !(load<uint32_t>(header + 16) & 4));
         }
-        for (uint32_t index = 0; index < m_header.string_words; ++index) {
-            StringWord word { section_word(Section::Strings, index) };
-            if (!word.bits || !word.has_no_header())
-                continue;
-            if (word.is_placed()) {
-                uint32_t place = section_word(Section::StringConstants, word.number());
-                add(place >> 7, place & 127, word.is_16bit());
-            } else if (!word.is_coded())
-                add_long(word.number(), word.is_16bit());
-        }
-    } catch (const FormatError&) {
-        // What was found so far is still right.
-    }
+    };
+    collect(m_header.end_of_string_headers, [&](uint32_t i) -> std::optional<TextRange> {
+        return i ? std::optional(string_of_header(i)) : std::nullopt;
+    });
+    collect(m_header.string_words, [&](uint32_t i) -> std::optional<TextRange> {
+        StringWord word { section_word(Section::Strings, i) };
+        return word.has_no_header() ? locate_word(word.bits).range : std::nullopt;
+    });
+    collect(constant_count(), [&](uint32_t i) { return locate_constant(i).range; });
     std::ranges::sort(ranges, [](const TextRange& a, const TextRange& b) {
         return a.offset != b.offset ? a.offset < b.offset : a.size > b.size;
     });

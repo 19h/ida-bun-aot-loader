@@ -59,7 +59,9 @@ with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_R
         at = m.find(b"BUNAOT01", at + 1)
 ```
 
-Open the result in IDA and pick "Bun AOT image (JavaScriptCore)". `build/aot_dump <image> [--items]` prints what the loader sees, without IDA.
+Open the result in IDA and pick "Bun AOT image (JavaScriptCore)". The loader adds comments and cross-references for recognized literal uses during import. Open a fresh database to get them.
+
+To inspect the metadata without IDA, run `build/aot_dump <image> [--items] [--string-constants]`. The last option prints each literal's index, word offset, storage, encoding, byte range and escaped value. Offsets are relative to the image. Coded strings have no contiguous text range. Only the IDA loader analyzes instructions.
 
 ## Background
 
@@ -169,7 +171,7 @@ In image order. An empty section keeps its place in the list.
 | 12 | LongStrings | 236,604 | ranges that do not fit a string word |
 | 13 | Text | 15,478,214 | characters, Latin-1 or UTF-16, without terminators |
 | 14 | Identifiers | 151,996 | kind and class of each property name |
-| 15 | StringConstants | 1,355,800 | ranges and hashes of further strings |
+| 15 | StringConstants | 1,355,800 | literal ranges, string words and trailing hashes |
 | 16 | NamesOfSites | 2,656,844 | property name of each site cache |
 | 17 | StringHeaders | 4,034,952 | ready-made `WTF::StringImpl` objects |
 | 18 | RegExps | 514,272 | 32 bytes per regular expression |
@@ -306,7 +308,7 @@ Example *(sample)*: `0x7900000102af1d8c` is closure 1 with its code at offset 0x
 
 ## Strings
 
-Nearly everything refers to strings by **StringID**, a dense number over three ranges:
+Property names, module paths and function names use **StringID**, a dense number over three ranges. Code that loads a literal uses a separate [constant index](#literal-uses-in-code).
 
 ```
 0 ... endOfIdentifiers - 1        property names; the ID is also the number of a string header
@@ -325,7 +327,7 @@ ID 0 is "no string". A string word has a 24-bit number and flags that say what t
 
 Bit 24 means UTF-16.
 
-**String headers** have the exact layout of `WTF::StringImpl` (reference count, length, pointer to the characters, hash and flags), so the engine uses them in place without creating anything. Their pointers are why the image needs a fixed address.
+**String headers** in a fixed-address image have the layout of `WTF::StringImpl` (reference count, length, pointer to the characters, hash and flags), so the engine uses them in place without creating anything. A position-independent image uses 8-byte records with a range or a LongStrings index and flags instead.
 
 **Coded texts** are rarely needed at run time, function names for example. They are sorted and compressed twice:
 
@@ -333,6 +335,34 @@ Bit 24 means UTF-16.
 2. The rest is written in prefix codes (Huffman codes of at most 15 bits) that depend on the previous character. There are 40 classes of previous characters: each lower-case letter, any capital, any digit, a few punctuation marks, everything else. One more code is for the shared lengths.
 
 Since they are compressed, these texts cannot be found by searching the bytes of the image.
+
+### Literal uses in code
+
+The index `n` counts 32-bit words in `StringConstants`, starting at zero. Let `P` be `numberOfPlacedConstants`. The first `P` words pack a Latin-1 range as `offset << 7 | length` into `Text`. The last `P` words are the corresponding hashes. Everything in between is a string word decoded with the flags above. The literal count is therefore `sectionSize / 4 - P`.
+
+With compressed references each constant has a four-byte cell, initially zero. A helper fills it on first use. These are the addresses for the layouts seen here.
+
+| Target | Cell of constant n |
+|---|---|
+| x86-64 | `r13 + 0x60000 + 4*n` |
+| ARM64 Linux | `x26 + 0x6c000 + 4*n` |
+| ARM64 macOS | `x26 + 0x60000 + 4*n` |
+
+On ARM64 the loader reads the base displacement from a shared indexed load. A single cell address could fit either layout. There are three forms to look for.
+
+1. **A number passed to a helper.** In `tests/texts.ts`, the last case in `pick` loads constant 10. The register follows from the helper's indexed read. It varies between helpers.
+
+   ```asm
+   mov     eax, 0Ah                 ; StringConstant[10] "nothing was picked"
+   call    load_string
+   ; in load_string
+   mov     r11d, [r13+rax*4+60000h]
+   ```
+
+   On ARM64 the argument can be `mov w0, #10` or a `movz` / `movk` pair. The helper adds the page displacement to `x26`, then loads `[x17, x0, lsl #2]`.
+
+2. **A direct cell read.** In `tests/loop.ts`, `mov ecx, [r13+60014h]` loads constant 5, `"odd number "`. The following `lea rdx, [r14+rcx*8]` expands the reference. ARM64 adds a page displacement, loads a 32-bit cell and expands it relative to `x25`.
+3. **A call on an empty cell.** The helper reads the index through the saved return address. On x86-64 it reads the immediate of a following `test eax, 5`. On ARM64 it reads a raw word and advances the return address by four bytes. IDA shows that word as data and a reference to the continuation. Other calls can also precede a word that looks like `udf #0`, so the loader checks the helper before interpreting the word.
 
 ## Shared stubs
 
@@ -519,6 +549,7 @@ A little later, `mov r10d, 65757274h` is not an ID. It is the text `true`, compa
 | shared stubs with a key | functions named after the key; stubs of families that never return are marked so |
 | regular expressions | functions with the pattern and flags as comment |
 | strings with text in Text | string literals of 4 bytes and more |
+| recognized literal uses | an escaped preview and a persistent read reference to the exact text, including short strings, or to the constant word for coded or empty text |
 | program tables | names (`pt_modules`) and element counts |
 | modules that are entry points | entry points |
 | header, string header, runtime table | types `AOTImageHeader`, `AOTStringHeader`, `AOTRuntimeTable`, `AOTInstance` |
@@ -541,7 +572,7 @@ To see the operations behind table offsets in the decompiler, give the variable 
 
 ### Cost
 
-*(sample)*, on a desktop machine:
+Original sample measurements before literal recovery, on a desktop machine:
 
 | | Time | Memory of IDA | Database |
 |---|---:|---:|---:|
@@ -552,9 +583,12 @@ The database is usable at once, because functions do not depend on the analysis.
 
 The analysis finds the unlisted fragments through the calls to them: 356,344 functions become 484,100.
 
+A separate load of Claude Code 2.1.358 for Linux x86-64 in IDA 9.6 took 24.7 s at `bfb2359` and 31.6 s with literal recovery. Peak resident memory rose from 778 to 881 MiB. Both measurements include startup and saving the database, and exclude autoanalysis.
+
 ### Limits
 
-- **Code does not refer to strings by address** but by StringID, so string literals have no cross-references from code. To go from an ID below `endOfStringHeaders` to its text, look at element ID of the StringHeaders segment (24 bytes each).
+- Literal recovery follows direct control flow from each JavaScript function entry and tracks immediate arguments within a basic block. It can miss indirect branches, unrecognized helper variants and values computed at runtime. It skips wide references, unknown layouts and ambiguous assignments. The summary counts unresolved candidates only where a pattern was recognized.
+- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header or 8 per position-independent record).
 - Side tables, stack maps, fault sites, layouts and types are not decoded.
 - WebAssembly code only gets a segment.
 - Rebasing the database does not adjust the absolute addresses in string headers.
@@ -564,7 +598,8 @@ The analysis finds the unlisted fragments through the calls to them: 356,344 fun
 ```
 src/aot_image.hpp, .cpp    parser; knows nothing of IDA
 src/aot_tables.inc         names of enumerators, generated
-src/loader.cpp             everything that calls the IDA SDK
+src/loader.cpp             maps the image and creates IDA items
+src/literals.cpp           recognizes literal uses and creates IDA references
 tools/aot_dump.cpp         prints what the parser finds
 tools/gen_tables.py        generates aot_tables.inc
 ```
@@ -611,16 +646,41 @@ Checked with the sample:
 - All 2,268 stub keys fit the names for format 6, and the last used runtime entry is the last known one.
 - 867 randomly damaged images were parsed with AddressSanitizer and UndefinedBehaviorSanitizer, without a finding.
 
-Not tested, for lack of images or machines:
+### Additional images
 
-- **Format 8**: the declarations were compared and its names are included, but no image was read. Format 7 was not even compared.
-- **ARM64, position-independent and WebAssembly images**: written from the engine's declarations.
-- **Windows and macOS**: the build files provide for them, but the loader was only built on Linux, with g++ 15 and clang 23.
-- Executables of other platforms, for `extract.py`.
+[gua1 reported the literal access patterns and parser results in issue #1](https://github.com/19h/ida-bun-aot-loader/issues/1). Their checks used `aot_dump` at `bfb2359` and a separate reader for function boundaries. The following results come from repeating the extraction, parser checks and IDA imports on Linux. All eight images parsed without warnings. A separate Python reader agreed on every JavaScript function start and end.
+
+| Image | Format | Addressing | JS functions parsed | Distinct constants referenced / total | References |
+|---|---:|---|---:|---:|---:|
+| `texts.ts`, Linux x86-64 and ARM64, each | 8 | fixed | 5 | 14 / 14 | 14 |
+| `loop.ts`, Linux x86-64 and ARM64, each | 8 | fixed | 16 | 7 / 7 | 14 |
+| Claude Code 2.1.358, Linux x86-64 | 6 | fixed | 326,311 | 149,070 / 208,415 | 411,006 |
+| same, Linux ARM64 | 6 | fixed | 325,540 | 156,137 / 208,415 | 423,064 |
+| same, macOS ARM64 | 6 | position-independent | 327,278 | 157,871 / 211,263 | 426,748 |
+| same, Windows x86-64 | 6 | position-independent | 326,579 | 148,843 / 208,023 | 411,214 |
+
+The two examples were compiled with Bun 1.5.0 on Linux, using QEMU for ARM64. In IDA 9.6 the tests check function bounds, literal values, reference targets and ARM64 inline data before and after autoanalysis, on reanalysis and after reopening. IDA 9.3 also retained all 14 references after analysis of x86-64 `texts.ts` and ARM64 `loop.ts`. For the four large images the reference counts are observations at load time. They give no independent measure of how many uses the pass missed.
+
+On the macOS ARM64 image, IDA 9.6 failed to create one JavaScript function and 21 shared stubs. The same 22 entries failed at `bfb2359`. They contain `FJCVTZS`, which the ARM processor module did not decode in this test. The literal pass can follow execution past that instruction. All other recorded entries in the four large images were present at import, with matching ends wherever the image specifies one.
+
+Format 7, WebAssembly images and running the loader on Windows or macOS remain unverified. Wide-reference images have a different table layout and do not get literal references.
+
+### Running the tests
+
+`ctest --test-dir build --output-on-failure` runs the in-memory parser tests after `make build`. To include the examples, supply IDA with IDAPython, Python 3 and Bun 1.5.0. The tests use a temporary loader directory and database.
+
+```sh
+cmake -S . -B build -DBUNAOT_TEST_IDAT=/path/to/idat -DBUNAOT_TEST_BUN=/path/to/bun
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+For ARM64 under QEMU, pass the command as a CMake list, for example `-DBUNAOT_TEST_BUN='qemu-aarch64;-L;/usr/aarch64-linux-gnu;/path/to/arm64/bun'`.
 
 ## References
 
 - [oven-sh/WebKit, `Source/JavaScriptCore/aot`](https://github.com/oven-sh/WebKit/tree/6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92/Source/JavaScriptCore/aot), at the commit of the sample's engine. Its `README.md` describes the compiler.
+- [Format 8 string encoding](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/image/AOTImageText.h) and [instance layout](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h).
 - `image/AOTImageFormat.h`: header, sections, function tables
 - `image/AOTImageText.h`, `image/AOTPrefixCode.h`: strings
 - `object/AOTProgramTables.h`, `object/AOTFunctionData.h`, `runtime/AOTModuleData.h`: program tables

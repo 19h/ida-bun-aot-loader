@@ -26,6 +26,10 @@
 // This file calls some functions that SDK 9.4 deprecates (add_segm_ex, add_func_ex). Their replacements are missing
 // from IDA 9.3, which would then refuse to load the plugin at all.
 
+namespace bunaot {
+void annotate_literals(const Image&);
+}
+
 namespace {
 
 using namespace bunaot;
@@ -82,6 +86,7 @@ public:
         create_functions();
         create_names();
         create_strings();
+        annotate_literals(m_image);
         create_entry_points();
         describe_image();
     }

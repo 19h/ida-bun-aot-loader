@@ -70,6 +70,8 @@ struct Header {
     uint64_t target_features;
     bool omits_function_source;
     Architecture architecture;
+    uint8_t reference_width;
+    uint32_t cage_shift;
     bool position_independent;
     std::array<Range, section_count> sections;
     uint32_t function_count;
@@ -123,6 +125,13 @@ struct TextRange {
     bool is_16bit;
 };
 
+struct StringConstant {
+    std::string value; // UTF-8
+    std::string_view storage;
+    uint64_t word_offset;
+    std::optional<TextRange> range; // absent for compressed text
+};
+
 struct EntryPoint {
     uint32_t code_start;
     std::string module;
@@ -149,6 +158,11 @@ public:
     std::span<const std::string_view> runtime_entries() const;
     const std::vector<EntryPoint>& entry_points() const { return m_entry_points; }
 
+    // Literal indices count words before the trailing hash array. They are not StringIDs.
+    uint32_t constant_count() const;
+    std::expected<StringConstant, std::string> string_constant(uint32_t index) const;
+    const std::vector<uint32_t>& shared_copies() const { return m_shared_copies; }
+
     // The strings whose text is in the image as it is, ascending and without overlaps. Others are only there coded.
     std::vector<TextRange> texts() const;
 
@@ -172,10 +186,19 @@ private:
     uint64_t section_offset(Section id, uint64_t offset, uint64_t size) const;
     uint32_t section_word(Section, uint64_t index) const;
 
-    std::string text(uint64_t offset, uint64_t length, bool is_16bit) const;
+    struct Location {
+        std::string_view storage;
+        std::optional<TextRange> range;
+        uint32_t code = 0;
+    };
+
+    TextRange text_range(uint64_t offset, uint64_t length, bool is_16bit) const;
+    Location locate_word(uint32_t bits) const;
+    Location locate_constant(uint32_t index) const;
+    std::string decode(const Location&) const;
     std::string coded_text(uint32_t number) const;
-    std::string long_string(uint64_t number, bool is_16bit) const;
-    std::string string_of_header(uint32_t number) const;
+    TextRange long_string(uint64_t number, bool is_16bit) const;
+    TextRange string_of_header(uint32_t number) const;
 
     Range program_table(unsigned index) const;
     uint64_t table_element(unsigned table, uint64_t index, size_t size) const;

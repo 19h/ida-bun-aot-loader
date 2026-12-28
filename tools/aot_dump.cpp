@@ -1,6 +1,7 @@
 // Prints what the loader takes from an image, without IDA.
 //
 //   aot_dump <image>            a summary
+//   aot_dump <image> --string-constants   literal values and offsets
 //   aot_dump <image> --items    every function, stub and regular expression as well
 #include "aot_image.hpp"
 
@@ -36,7 +37,7 @@ int main(int argc, char** argv)
 {
     using namespace bunaot;
     if (argc < 2) {
-        std::fputs("usage: aot_dump <image> [--items]\n", stderr);
+        std::fputs("usage: aot_dump <image> [--items] [--string-constants]\n", stderr);
         return 2;
     }
     std::error_code error;
@@ -83,7 +84,21 @@ int main(int argc, char** argv)
     for (const Region& region : image->regions())
         print("region {:<20} 0x{:x} 0x{:x} {}\n", region.name, header->address + region.start, header->address + region.end, region.is_code ? "rx" : "r");
 
-    if (argc > 2 && std::string_view(argv[2]) == "--items") {
+    auto options = std::span(argv + 2, argc - 2);
+    if (std::ranges::find(options, std::string_view("--string-constants")) != options.end()) {
+        for (uint32_t i = 0; i < image->constant_count(); ++i) {
+            auto literal = image->string_constant(i);
+            if (!literal) {
+                print("constant {} error {}\n", i, literal.error());
+                continue;
+            }
+            print("constant {} word 0x{:x} {} ", i, literal->word_offset, literal->storage);
+            if (auto range = literal->range)
+                print("{} 0x{:x} {} ", range->is_16bit ? "utf16" : "latin1", range->offset, range->size);
+            print("{:?}\n", literal->value);
+        }
+    }
+    if (std::ranges::find(options, std::string_view("--items")) != options.end()) {
         for (const CodeItem& item : image->items()) {
             std::string description = image->describe(item);
             std::ranges::replace(description, '\n', '|');

@@ -47,9 +47,12 @@ public:
     // the number of linkTimeConstants, which moves all members behind them.
     struct KnownField {
         std::string_view name;
-        std::array<uint16_t, 2> offsets; // in versions 6 and 8
+        std::array<uint16_t, 3> offsets; // in versions 6 and 7, 8 and 9, and 10; 0 if absent
 
-        int32_t offset(uint32_t format_version) const { return offsets[format_version >= 8]; }
+        int32_t offset(uint32_t format_version) const
+        {
+            return offsets[format_version >= 10 ? 2 : format_version >= 8 ? 1 : 0];
+        }
         bool is_behind_constants() const { return offsets[0] > 0x1d50; }
     };
     static std::span<const KnownField> known_fields();

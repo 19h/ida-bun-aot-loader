@@ -26,7 +26,7 @@ std::string header_types(const Header& header)
     std::string sections;
     for (std::string_view name : section_names)
         sections += std::format("  AOTRange {};\n", name);
-    return std::format(R"(
+    std::string result = std::format(R"(
 struct AOTRange {{ unsigned int offset; unsigned int size; }};
 struct AOTStringHeaderV9 {{ unsigned int hashAndFlags; unsigned int refCount; const void *characters; unsigned int length; unsigned int unused; }};
 struct AOTRecordedOptions {{
@@ -89,6 +89,14 @@ struct AOTImageHeader {{
   unsigned int numberOfPlacedConstants;
 }};
 )", sections, header.entries_used_words);
+    if (header.format_version >= 10) {
+        for (const auto& [from, to] : { std::pair<std::string_view, std::string_view> { "unsigned __int64 address;", "unsigned __int64 unused;" },
+                 { "unsigned char imageForm;", "unsigned char unused;" } }) {
+            if (const size_t at = result.find(from); at != std::string::npos)
+                result.replace(at, from.size(), to);
+        }
+    }
+    return result;
 }
 
 // object/AOTProgramTables.h. The names of the tables depend on the format version.

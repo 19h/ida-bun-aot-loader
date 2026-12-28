@@ -128,8 +128,9 @@ void SectionNotes::annotate_header(Annotations& notes) const
     auto comment_at = [&](uint64_t at, std::string text) { notes.comment(at, Topic::Data, std::move(text)); };
     comment_at(0, std::format("BUNAOT01 image, format {}, {} bytes, code at 0x{:x} of {} bytes", header.format_version,
                     header.size, header.code_offset, header.code_size));
-    comment_at(32, std::format("image size 0x{:x}, code offset 0x{:x}, code size 0x{:x}, address 0x{:x}", header.size,
-                    header.code_offset, header.code_size, header.address));
+    const uint64_t header_address = load_from<uint64_t>(bytes, 56);
+    comment_at(32, std::format("image size 0x{:x}, code offset 0x{:x}, code size 0x{:x}, {} 0x{:x}", header.size,
+                    header.code_offset, header.code_size, header.format_version >= 10 ? "unused" : "address", header_address));
     comment_at(72, std::format("format version {}", header.format_version));
     const uint64_t target_features = header.size >= 88 ? load_from<uint64_t>(bytes, 80) : 0;
     comment_at(80, std::format("target CPU features 0x{:x}", target_features));
@@ -215,6 +216,8 @@ void SectionNotes::annotate_string_words(Annotations& notes) const
         const uint32_t number = bits & 0xffffff;
         const bool is_16bit = bits >> 24 & 1;
         const bool has_no_header = bits >> 27 & 1;
+        const bool atom = bits >> 25 & 1;
+        const bool identifier = bits >> 26 & 1;
         const bool listed = bits >> 29 & 1;
         const bool coded = bits >> 31 && !listed;
         const bool placed = bits >> 31 && listed;
@@ -225,6 +228,10 @@ void SectionNotes::annotate_string_words(Annotations& notes) const
         std::string line = std::format("StringID 0x{:x}: {}", first_id + index, quoted(*text, 160));
         if (is_16bit)
             line += " [UTF-16]";
+        if (atom)
+            line += " [atom]";
+        if (identifier)
+            line += " [identifier]";
         if (!has_no_header)
             line += std::format(" [StringHeaders 0x{:x}]", number);
         else if (placed)
@@ -652,7 +659,7 @@ void SectionNotes::annotate_identifier_tables(Annotations& notes) const
         if (const std::optional<uint64_t> place = place_of_id(id))
             notes.references.push_back({ at, *place, ReferenceKind::Data });
     };
-    // identifiersOfEngineSymbols and identifiersOfEngineNames are lists of StringIDs.
+    // identifiersOfEngineSymbols and (before format 10) identifiersOfEngineNames are lists of StringIDs.
     for (std::string_view name : { "identifiersOfEngineSymbols", "identifiersOfEngineNames" }) {
         const Table table = m_image.table(name);
         if (!table.count)

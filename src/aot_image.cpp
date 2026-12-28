@@ -23,7 +23,7 @@ namespace {
 constexpr uint64_t image_magic = 0x3130544f414e5542; // "BUNAOT01"
 constexpr uint32_t program_tables_magic = 0x44505943;
 constexpr uint32_t first_supported_version = 6;
-constexpr uint32_t last_supported_version = 9;
+constexpr uint32_t last_supported_version = 10;
 
 // Offsets in ImageHeader. The engine promises to keep those in front of the options.
 constexpr size_t offset_of_sections = 112;
@@ -148,6 +148,7 @@ struct StringWord {
 
     uint32_t number() const { return bits & ((1u << 24) - 1); }
     bool is_16bit() const { return bits >> 24 & 1; }
+    bool has_identifier_number() const { return bits >> 26 & 1; }
     bool has_no_header() const { return bits >> 27 & 1; }
     bool has_listed_hash() const { return bits >> 29 & 1; }
     bool is_coded() const { return bits >> 31 && !has_listed_hash(); }
@@ -177,7 +178,8 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
         header.size = load_from<uint64_t>(bytes, 32);
         header.code_offset = load_from<uint64_t>(bytes, 40);
         header.code_size = load_from<uint64_t>(bytes, 48);
-        header.address = load_from<uint64_t>(bytes, 56);
+        // Format 10 has no address: the field is unused and the image is always position independent.
+        header.address = header.format_version >= 10 ? 0 : load_from<uint64_t>(bytes, 56);
         header.executable_size = load_from<uint64_t>(bytes, 64);
         header.size_of_code_of_start = load_from<uint32_t>(bytes, 76);
         header.target_features = load_from<uint64_t>(bytes, 80);
@@ -203,7 +205,7 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
             fail("the metadata or the code is larger than 4 GB");
         if (header.executable_size > header.code_size)
             fail("the executable part is larger than the code");
-        if (header.address > std::numeric_limits<uint64_t>::max() - header.size)
+        if (header.format_version < 10 && header.address > std::numeric_limits<uint64_t>::max() - header.size)
             fail("the image wraps around the address space");
 
         uint64_t end_of_sections = 0;
@@ -258,6 +260,12 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
         }
         if (!header.entries_used_words)
             fail("the end of the header does not agree with the sections");
+        if (header.format_version >= 10) {
+            const uint64_t start = round_up(header.end_of_identifiers, 4);
+            const uint32_t size = header.section(Section::Identifiers).size;
+            if (start > size || (size - start) % (2 * sizeof(uint32_t)))
+                fail("the section Identifiers does not fit {} identifiers", header.end_of_identifiers);
+        }
         return header;
     } catch (const FormatError& error) {
         return std::unexpected(error.what());
@@ -466,8 +474,12 @@ std::optional<std::string> Image::string_of_word(uint32_t bits) const
     StringWord word { bits };
     if (!word.bits)
         return std::nullopt;
-    if (!word.has_no_header())
-        return string_of_header(word.number());
+    if (!word.has_no_header()) {
+        const uint32_t number = word.number();
+        if (word.has_identifier_number() && number > 0 && number < m_header.end_of_identifiers)
+            return string(number);
+        return string_of_header(number);
+    }
     if (word.is_placed()) {
         uint32_t place = section_word(Section::StringConstants, word.number());
         return text(place >> 7, place & 127, word.is_16bit());
@@ -565,8 +577,11 @@ void Image::read_tables()
 {
     const EngineTables* names = nullptr;
     for (const EngineTables& known : engine_tables()) {
-        // Nobody has seen an image of version 7. It would be between the two that are known, and nearer to the newer one.
-        if (known.format_version == m_header.format_version || (!names && known.format_version > m_header.format_version))
+        if (known.format_version == m_header.format_version) {
+            names = &known;
+            break;
+        }
+        if (!names && known.format_version > m_header.format_version)
             names = &known;
     }
     if (!names)
@@ -575,14 +590,34 @@ void Image::read_tables()
     if (load<uint32_t>(start) != program_tables_magic)
         fail("they have no magic");
     std::vector<Table> tables;
+    Range by_hash {};
     for (size_t index = 0; index < names->program_tables.size(); ++index) {
         Range range = load<Range>(start + offset_of_ranges + index * sizeof(Range)); // whose size counts elements
+        if (names->program_tables[index] == "identifiersByHash")
+            by_hash = range;
         uint64_t offset = start + range.offset;
         if (range.size && offset >= m_header.size)
             fail("table {} is at 0x{:x}", names->program_tables[index], offset);
         // Each element has a byte at least. A count that lies must not make others go through billions of them.
         const uint32_t count = range.size ? static_cast<uint32_t>(std::min<uint64_t>(range.size, m_header.size - offset)) : 0;
         tables.push_back({ offset, count, names->program_tables[index] });
+    }
+    // Machine code probes this table without testing a bound (image/AOTImage.cpp: hasWellFormedIdentifiersByHash).
+    if (m_header.format_version >= 10 && by_hash.size) {
+        const uint64_t minimum = offset_of_ranges + names->program_tables.size() * sizeof(Range);
+        const uint64_t size_of_tables = m_header.section(Section::ProgramTables).size;
+        const uint64_t end = uint64_t { by_hash.offset } + uint64_t { by_hash.size } * sizeof(uint32_t);
+        if (by_hash.offset < minimum || by_hash.offset % alignof(uint32_t) || end > size_of_tables || by_hash.size < 4)
+            fail("the table identifiersByHash is not well formed");
+        const uint64_t at = start + by_hash.offset;
+        const uint32_t slots = load<uint32_t>(at);
+        const uint32_t buckets = load<uint32_t>(at + 4);
+        const uint32_t number_bits = load<uint32_t>(at + 8);
+        const uint32_t others = load<uint32_t>(at + 12);
+        const uint64_t displacements = (uint64_t { buckets } + buckets % 2) / 2;
+        if (!slots || !std::has_single_bit(buckets) || !number_bits || number_bits >= 32
+            || 4 + uint64_t { slots } + displacements + 2 * uint64_t { others } != by_hash.size)
+            fail("the table identifiersByHash is not well formed");
     }
     m_tables = std::move(tables);
 }
@@ -963,7 +998,8 @@ std::expected<StringHeaderInfo, std::string> Image::string_header(uint32_t id) c
             const uint32_t place = load<uint32_t>(record);
             result.flags = load<uint32_t>(record + 4);
             result.is_16bit = result.flags >> 24 & 1;
-            result.is_atom = result.flags >> 25 & 1;
+            // Format 10 has no atom flag in a record: an identifier is a name by its number.
+            result.is_atom = m_header.format_version >= 10 ? id > 0 && id < m_header.end_of_identifiers : (result.flags >> 25 & 1);
             if (!result.flags)
                 return result;
             if (const uint32_t length = place & 0xff) {

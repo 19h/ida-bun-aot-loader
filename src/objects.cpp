@@ -162,8 +162,8 @@ private:
 
 Objects::Record Objects::read_record(uint64_t place) const
 {
-    // Format 8 has the size and the number of key orders in 16 bits each.
-    const bool is_long = m_image.header().format_version < 8;
+    // Formats 7 and later have the size and the number of key orders in 16 bits each.
+    const bool is_long = m_image.header().format_version < 7;
     const uint64_t size_of_layout = is_long ? 32 : 28;
     uint64_t at = m_image.section_offset(Section::ProgramTables, place, size_of_layout);
     auto word = [&](uint64_t offset) { return m_image.load<uint32_t>(at + offset); };

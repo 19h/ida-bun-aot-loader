@@ -153,6 +153,7 @@ constexpr FieldUse uses_of_fields[] = {
     { Space::Closure, "image.closureFactNumbers", 0 },
     { Space::DataOffset, "image.data", 0 },
     { Space::Name, "image.programIdentifiers", 24 },
+    { Space::Name, "image.identifierSlots", 8 },
     { Space::String, "image.stringWords", 4 },
     { Space::ClassRank, "classes.classPrototypes", 0 },
     { Space::Module, "modules.status", 0 },
@@ -209,6 +210,8 @@ void calibrate_fields(const std::vector<TracedNumber>& numbers, const Image& ima
                 continue;
             const auto known =
                 std::ranges::find(InstanceLayout::known_fields(), use.field, &InstanceLayout::KnownField::name);
+            if (known == std::end(InstanceLayout::known_fields()) || !known->offset(version))
+                continue;
             for (const NumberUses::Use& place : number.uses.uses) {
                 const int64_t distance = int64_t { place.displacement } - known->offset(version);
                 if (!place.is_place && !place.depth && std::abs(distance) <= farthest && distance % 8 == 0
@@ -230,6 +233,8 @@ void calibrate_fields(const std::vector<TracedNumber>& numbers, const Image& ima
             distances[group] = best.first;
     }
     for (const InstanceLayout::KnownField& field : InstanceLayout::known_fields()) {
+        if (!field.offset(version))
+            continue;
         if (std::optional<int32_t> distance = distances[field.is_behind_constants()])
             instance.set_field(field.name, field.offset(version) + *distance);
     }

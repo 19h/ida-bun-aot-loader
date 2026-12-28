@@ -1004,6 +1004,8 @@ void References::annotate(const Functions& functions, const Modules& modules, An
     sources.single_characters = m_instance.field("singleCharacterStrings");
     sources.class_prototypes = m_instance.field("classPrototypes");
     sources.identifiers = m_instance.field("programIdentifiers");
+    if (!sources.identifiers)
+        sources.identifiers = m_instance.field("image.stringRecords");
     for (const Constants::Constant& constant : m_constants.constants()) {
         if (constant.kind == Constants::Kind::StringSwitch)
             sources.string_switches.push_back(constant.start);

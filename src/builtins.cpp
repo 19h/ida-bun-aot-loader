@@ -36,10 +36,18 @@ Builtins::Builtins(const Image& image)
     for (uint8_t byte : image.header().identity)
         identity += std::format("{:02x}", byte);
     const BuiltinList* list = nullptr;
-    const uint32_t version = image.header().format_version == 9 ? 8 : image.header().format_version;
+    const uint32_t version = image.header().format_version;
     for (const BuiltinList& known : builtin_lists) {
         if (known.format_version == version)
             list = &known;
+    }
+    // Formats 7, 9 and 10 have no list of their own yet. The list of format 8 is tried, and the numbers in the image say
+    // whether it still fits.
+    if (!list && version > 6) {
+        for (const BuiltinList& known : builtin_lists) {
+            if (known.format_version == 8)
+                list = &known;
+        }
     }
     if (!list)
         return;

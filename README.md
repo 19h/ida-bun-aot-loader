@@ -100,7 +100,7 @@ file offset   address      size         protection
 0x12da4000    0x182a0000   0x9a0000     r--    read-only data of the code, then other content of .bun
 ```
 
-**The image is linked to a fixed address**, which its header names. String headers contain absolute pointers, so the address is not a hint. There is also a position-independent form (`options.imageForm`) that replaces the pointers by offsets.
+**The image is linked to a fixed address**, which its header names. String headers contain absolute pointers, so the address is not a hint. There is also a position-independent form (`options.imageForm`), and format 10 is always position-independent: its `address` and `imageForm` fields are unused and its string headers are only records with offsets.
 
 **An image belongs to one engine build.** Before using it, the engine compares a 16-byte identity and a stamp made of the identity, the CPU features and the form. It then checks sizes, options, heap parameters and the shape of the tables. An image of another build is refused, not migrated. This is why the format can change freely, and why a reader like this one has to be careful about versions.
 
@@ -128,12 +128,12 @@ All integers are little endian. `Number24` is an unsigned 24-bit integer in thre
 | 32 | u64 | `size` | of the image |
 | 40 | u64 | `codeOffset` | |
 | 48 | u64 | `codeSize` | |
-| 56 | u64 | `address` | that the image is linked to |
+| 56 | u64 | `address` | that the image is linked to; unused (0) in format 10 |
 | 64 | u64 | `executableSize` | executable part of the code region |
-| 72 | u32 | `formatVersion` | 6, 8 and 9 are known (7 and 10 are refused) |
+| 72 | u32 | `formatVersion` | 6, 7, 8, 9 and 10 are read |
 | 76 | u32 | `sizeOfCodeOfStart` | code to read ahead at startup |
 | 80 | u64 | `targetFeatures` | CPU features |
-| 88 | u8[8] | rest of the options | `validates`, `omitsFunctionSource`, `architecture` (0 ARM64, 1 x86-64), `referenceWidth`, `admittedCode`, `imageForm`, `verifiesFastPathAnswers`, reserved |
+| 88 | u8[8] | rest of the options | `validates`, `omitsFunctionSource`, `architecture` (0 ARM64, 1 x86-64), `referenceWidth`, `admittedCode`, `imageForm` (unused in format 10), `verifiesFastPathAnswers`, reserved |
 | 96 | f64 | `sizeClassProgression` | heap parameter |
 | 104 | u32 | `markedBlockCageShift` | see [cell references](#values-and-cell-references) |
 | 112 | {u32 offset, u32 size}[28] | `sections` | offsets from the image start |
@@ -173,12 +173,12 @@ In image order. An empty section keeps its place in the list.
 | 14 | Identifiers | 151,996 | kind and class of each property name |
 | 15 | StringConstants | 1,355,800 | literal ranges, string words and trailing hashes |
 | 16 | NamesOfSites | 2,656,844 | property name of each site cache |
-| 17 | StringHeaders | 4,034,952 | ready-made `WTF::StringImpl` objects |
+| 17 | StringHeaders | 4,034,952 | ready-made `WTF::StringImpl` objects (24 bytes), or 8-byte `ImageStringRecord`s when position independent or in format 10 |
 | 18 | RegExps | 514,272 | 32 bytes per regular expression |
 | 19 | RegExpHashes | 128,568 | to find a regular expression by pattern |
 | 20 | RegExpDetails | 59,312 | named groups and the like |
 | 21 | WebAssemblyDirectory | 0 | |
-| 22 | ProgramTables | 24,389,456 | 103 tables about types, functions, operations and modules |
+| 22 | ProgramTables | 24,389,456 | 102 tables in formats 7 and 10, 103 in formats 6, 8 and 9, about types, functions, operations and modules |
 | 23 | StubAddresses | 36,288 | shared stubs that are looked up by key |
 | 24 | StubReturnSites | 21,968 | return addresses in stubs, for the unwinder |
 | 25 | MethodTable | 254,600 | row-displaced dispatch table: `table[origin(selector) - shape]` |
@@ -395,7 +395,7 @@ The first word of the [instance](#the-instance) points to a table of pointers in
 
 ## Program tables and modules
 
-The ProgramTables section starts with a magic (`0x44505943`), sizes and the closure range. At offset 68 follows a `{offset, count}` for each of 103 tables. Offsets are relative to the section start, but **a table can lie outside the section**: `shapeSetBits` is at the start of the constants, behind the code.
+The ProgramTables section starts with a magic (`0x44505943`), sizes and the closure range. At offset 68 follows a `{offset, count}` for each table: 102 in formats 7 and 10, 103 in formats 6, 8 and 9 (which add `identifiersOfEngineNames`; format 7 drops format 6's `staticsLayout`). Offsets are relative to the section start, but **a table can lie outside the section**: `shapeSetBits` is at the start of the constants, behind the code.
 
 | Tables | Group | Interesting ones |
 |---|---|---|
@@ -593,17 +593,21 @@ A separate load of Claude Code 2.1.358 for Linux x86-64 in IDA 9.6 took 24.7 s a
 ### Limits
 
 - Literal recovery follows direct control flow from each JavaScript function entry and tracks immediate arguments within a basic block. It can miss indirect branches, unrecognized helper variants and values computed at runtime. It handles both narrow and wide runtime reference tables; some ambiguous assignments remain only warnings. The summary counts unresolved candidates only where a pattern was recognized.
-- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header or 8 per format-9 record).
+- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header, or 8 per record in position-independent, format-9 and format-10 images).
 - Side tables, stack maps and fault sites are parsed for their headers, bounds and element tables; the compressed per-site streams are not expanded into IDA data items. Runtime types and object tables are summarized row by row, not as full structs with every field typed.
 - WebAssembly code only gets a segment.
 - Rebasing the database adjusts string-header pointers and metadata references; absolute addresses in tables that the loader did not type are unchanged.
-- Format 7 and format 10 are not accepted yet. Format 9 is supported, including reordered string headers and position-independent records.
+- Formats 7 and 10 are read and analyzed with their own engine tables, instance layouts and ABI constants. Format 10's `identifiersByHash` table is checked for the well-formedness that its runtime expects. No executable compiled by an engine of format 7 or 10 has been tested yet: the integration test converts the format 8 example to both formats. Format 7 code fingerprints and format 7/10 built-in lists are not generated yet; format 7 leaves unlisted stubs unnamed, and format 10 tries the format 8 stub fingerprints and built-in list only after their fit checks pass.
 
 ## Implementation notes
 
 ```
 src/aot_image.hpp, .cpp    parser; knows nothing of IDA
 src/aot_tables.inc         names of enumerators, generated
+src/aot_stubs.inc, aot_abi.inc
+                           stub tables, instance layouts and constants, generated
+src/aot_stub_names.inc, aot_builtins.inc, aot_operations.inc
+                           code fingerprints, built-in names, operation names, generated
 src/loader.cpp             maps the image and hands it to database.cpp
 src/database.cpp           creates segments, functions, entry points and IDA data
 src/analysis.cpp           orchestrates tables, stub recognition and code analysis
@@ -620,7 +624,7 @@ tools/gen_tables.py        generates aot_tables.inc and ABI tables
 
 **The input is not trusted.** Every read goes through a bounds check that throws, and nothing is allocated on the word of a count that was not compared with the size of its section. An error in the header fails the load. An error in one table becomes a warning, and the rest of the image still loads.
 
-**Format versions.** 6, 8 and 9 are accepted (format 9 uses reordered StringHeaders and can store position-independent records); anything else is refused with a message, since guessing would give plausible nonsense.
+**Format versions.** 6, 7, 8, 9 and 10 are accepted. Format 7 has 102 program tables (no `staticsLayout`), 381 stub families, 652 runtime entries and a 28-byte `LayoutData`; its instance layouts differ from format 6. Format 9 uses reordered StringHeaders and can store position-independent records. Format 10 is always position-independent, has 102 program tables (no `identifiersOfEngineNames`), stores every StringHeaders row as an 8-byte `ImageStringRecord`, treats every identifier as an atom, validates `identifiersByHash`, and has its own instance layout with `image.identifierSlots` and `identifierProbe`. Anything else is refused with a message, since guessing would give plausible nonsense.
 
 **Names of enumerators can be wrong even if the version is right**, because enumerators move whenever somebody adds a stub family. The loader therefore tests a set of names against the image: each stub key must have a family, form, count and frame that exist, and no bit of `entriesUsed` may be set behind the last known entry. If no set fits, stubs and the runtime table stay without names and the output window says so. All else still works.
 
@@ -637,17 +641,21 @@ tools/gen_tables.py        generates aot_tables.inc and ABI tables
 If the output window says that the stubs are of an unknown engine, get the sources of `Source/JavaScriptCore/aot` from oven-sh/WebKit at the commit the executable was built from, and run:
 
 ```sh
-tools/gen_tables.py 6=<checkout>/Source/JavaScriptCore/aot 8=<other checkout>/Source/JavaScriptCore/aot > src/aot_tables.inc
+tools/gen_tables.py --stubs src/aot_stubs.inc --operations src/aot_operations.inc \
+    6=<checkout>/Source/JavaScriptCore/aot 7=<checkout>/... 8=<checkout>/... 10=<checkout>/... > src/aot_tables.inc
+tools/gen_abi.py 6=<checkout>/Source/JavaScriptCore 7=<checkout>/... 8=<checkout>/... 8=<second 8 checkout>/... 10=<checkout>/... > src/aot_abi.inc
 make build
 ```
+
+The generator header comments have the exact commits used for each file in this repository.
 
 The generator reads the enumerators from the `.def` files and headers. Its header comment has the commits of the tables in this repository. The names in `aot_tables.inc` are from oven-sh/WebKit, which is under the BSD-2-Clause license.
 
 ### Supporting a new format version
 
-1. Compare `image/AOTImageFormat.h`, `image/AOTImageText.h`, `image/AOTPrefixCode.h`, `object/AOTProgramTables.h`, `object/AOTFunctionData.h`, `runtime/AOTModuleData.h`, `runtime/AOTRegExpRecord.h` and `stubs/AOTStubKey.h` with the last supported version.
-2. Check that the tables in `enum Table` of `aot_image.cpp` still have the same numbers.
-3. Generate names for the new version, raise `last_supported_version`, and look at `aot_dump --items` before you open IDA. A wrong layout shows quickly: starts that do not ascend, or strings that are not text. Format 9 already has version-aware header and string-record handling.
+1. Compare `image/AOTImageFormat.h`, `image/AOTImageText.h`, `image/AOTPrefixCode.h`, `object/AOTProgramTables.h`, `object/AOTFunctionData.h`, `object/AOTLayoutData.h`, `runtime/AOTModuleData.h`, `runtime/AOTRegExpRecord.h`, `runtime/AOTInstanceLayout.h`, `runtime/AOTInstance.h` and `stubs/AOTStubKey.h` with the last supported version.
+2. Check the tables in `aot_image.cpp` (`read_header`, `read_tables`, `string_header`, `texts`) and the version-aware offsets in `instance.cpp`, `objects.cpp` and `operation_data.cpp`. Add a `KnownField` column in `instance.cpp` if instance fields moved.
+3. Generate names with `tools/gen_tables.py`, layouts and constants with `tools/gen_abi.py` (including `--stubs`), and stub/built-in tables if the version has builds for them. Raise `last_supported_version`, add the version to `README.md`, and look at `aot_dump --items` before you open IDA. A wrong layout shows quickly: starts that do not ascend, or strings that are not text.
 
 ## What was verified, and what was not
 
@@ -677,11 +685,11 @@ The two examples were compiled with Bun 1.5.0 on Linux, using QEMU for ARM64. In
 
 On the macOS ARM64 image, IDA 9.6 failed to create one JavaScript function and 21 shared stubs. The same 22 entries failed at `bfb2359`. They contain `FJCVTZS`, which the ARM processor module did not decode in this test. The literal pass can follow execution past that instruction. All other recorded entries in the four large images were present at import, with matching ends wherever the image specifies one.
 
-Format 7, WebAssembly images and running the loader on Windows or macOS remain unverified. Wide-reference images have a different table layout and do not get literal references.
+The format 8 `texts.ts` image was also converted to formats 7 and 10 (with format 10's 8-byte records, unused header address and removed `identifiersOfEngineNames` table) and parsed without warnings and loaded in IDA with all 14 literal references. Real images from engines of formats 7 or 10, WebAssembly images and running the loader on Windows or macOS remain unverified.
 
 ### Running the tests
 
-`ctest --test-dir build --output-on-failure` runs the in-memory parser tests after `make build`. To include the examples, supply IDA with IDAPython, Python 3 and Bun 1.5.0. The tests use a temporary loader directory and database.
+`ctest --test-dir build --output-on-failure` runs the in-memory parser tests after `make build`. To include the examples and the converted format 7/10 tests, supply IDA with IDAPython, Python 3 and Bun 1.5.0. The tests use a temporary loader directory and database.
 
 ```sh
 cmake -S . -B build -DBUNAOT_TEST_IDAT=/path/to/idat -DBUNAOT_TEST_BUN=/path/to/bun
@@ -694,6 +702,7 @@ For ARM64 under QEMU, pass the command as a CMake list, for example `-DBUNAOT_TE
 ## References
 
 - [oven-sh/WebKit, `Source/JavaScriptCore/aot`](https://github.com/oven-sh/WebKit/tree/6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92/Source/JavaScriptCore/aot), at the commit of the sample's engine. Its `README.md` describes the compiler.
+- [Format 7 tables](https://github.com/oven-sh/WebKit/tree/10a8e1c69ff0cb8ff12985b76a13a181c47772bd/Source/JavaScriptCore/aot) and [format 10 tables](https://github.com/oven-sh/WebKit/tree/0820451bc8418dc4e1c6c3e0abd991621484276a/Source/JavaScriptCore/aot), the sources of the generated format 7 and 10 names.
 - [Format 8 string encoding](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/image/AOTImageText.h) and [instance layout](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h).
 - `image/AOTImageFormat.h`: header, sections, function tables
 - `image/AOTImageText.h`, `image/AOTPrefixCode.h`: strings

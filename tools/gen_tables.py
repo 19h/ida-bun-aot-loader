@@ -20,7 +20,9 @@ and names of operands where its generator gives them none.
 
 The tables in the repository are from these commits of oven-sh/WebKit:
   6  6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92
+  7  10a8e1c69ff0cb8ff12985b76a13a181c47772bd
   8  30fda2041ad716a800f28052693172d0655822e1
+  10 0820451bc8418dc4e1c6c3e0abd991621484276a
 """
 import itertools
 import json
@@ -494,11 +496,13 @@ def main(arguments: list[str]) -> None:
         emit_strings(f"entries_v{version}", entries)
         emit_strings(f"program_tables_v{version}", read_program_tables(aot))
     print("inline constexpr EngineTables engine_tables[] = {")
-    for v in versions:
-        print(f"    {{{v}, families_v{v}, forms_v{v}, entries_v{v}, program_tables_v{v}}},")
-    if 8 in versions and 9 not in versions:
-        print("    // Format 9 keeps the tables of format 8.")
-        print("    {9, families_v8, forms_v8, entries_v8, program_tables_v8},")
+    rows = [(int(v), v) for v in versions]
+    if "8" in versions and "9" not in versions:
+        rows.append((9, "8"))
+    for number, v in sorted(rows):
+        if number == 9 and v == "8":
+            print("    // Format 9 keeps the tables of format 8.")
+        print(f"    {{{number}, families_v{v}, forms_v{v}, entries_v{v}, program_tables_v{v}}},")
     print("};")
     if "--stubs" in options:
         with open(options["--stubs"], "w") as file:
@@ -507,8 +511,11 @@ def main(arguments: list[str]) -> None:
                 emit_stubs(file, version, aot, families)
                 emit_operations_of_stubs(file, version, aot, families, entries)
             print("inline constexpr EngineStubs engine_stubs[] = {", file=file)
-            for version in versions:
-                print(f"    {{ {version}, stub_details_v{version}, stub_signatures_v{version}_x86_64, stub_signatures_v{version}_arm64, operations_of_stubs_v{version}, stubs_that_jump_v{version} }},", file=file)
+            rows = [(int(v), v) for v in versions]
+            if "8" in versions and "9" not in versions:
+                rows.append((9, "8"))
+            for number, version in sorted(rows):
+                print(f"    {{ {number}, stub_details_v{version}, stub_signatures_v{version}_x86_64, stub_signatures_v{version}_arm64, operations_of_stubs_v{version}, stubs_that_jump_v{version} }},", file=file)
             print("};", file=file)
     if "--operations" in options:
         with open(options["--operations"], "w") as file:

@@ -185,7 +185,7 @@ std::optional<StubSignature> signature_that_fits(
 bool leaves_test_of_result(const StubTables& tables, StubKey key, bool is_form_known)
 {
     // Stubs of format 6 return 1 with the zero flag of the test that found it.
-    if (tables.names->format_version < 8)
+    if (tables.names->format_version < 7)
         return false;
     const StubFamily& family = tables.family(key);
     const StubFamily& body = tables.names->families[tables.details[key.family()].body];

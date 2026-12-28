@@ -50,7 +50,7 @@ struct Header {
     uint64_t size;
     uint64_t code_offset;
     uint64_t code_size;
-    uint64_t address; // that the image is linked at; 0 if it is relocated when it is loaded
+    uint64_t address; // that the image is linked at; 0 if relocated when loaded or unused (format 10)
     uint64_t executable_size;
     uint32_t format_version;
     Architecture architecture;
@@ -88,7 +88,7 @@ struct Header {
 
     const Range& section(Section id) const { return sections[static_cast<unsigned>(id)]; }
     bool is_obfuscated() const { return flags & 1; }
-    bool uses_wide_references() const { return format_version < 10 && reference_width == 1; }
+    bool uses_wide_references() const { return reference_width == 1; }
     // StringHeaders rows are ImageStringRecord (8 bytes) instead of a WTF::StringImpl.
     bool string_records() const { return position_independent || format_version >= 10; }
     // Absolute ImageStringHeader rows of format 9 keep hashAndFlags first and length at +16.

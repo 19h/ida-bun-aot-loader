@@ -131,5 +131,9 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:aot_dump>" "$<TARGET_FILE:bun_aot>" "${BUNAOT_TEST_IDAT}" ${BUNAOT_TEST_BUN})
             set_tests_properties(${example} PROPERTIES TIMEOUT 240)
         endforeach()
+        add_test(NAME formats COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/formats.py"
+            "$<TARGET_FILE:aot_dump>" "$<TARGET_FILE:bun_aot>" "${BUNAOT_TEST_IDAT}" ${BUNAOT_TEST_BUN})
+        set_tests_properties(formats PROPERTIES TIMEOUT 240)
     endif()
 endif()

@@ -152,8 +152,11 @@ private:
                 std::string role;
                 bgcolor_t color = 0xFFFFFF;
                 if (region.name == "header") {
-                    role = std::format("Bun AOT image header, format {}, {}, linked at 0x{:X}", m_image.header().format_version,
-                        m_image.is_x86() ? "x86-64" : "ARM64", m_image.header().address);
+                    role = m_image.header().format_version >= 10
+                        ? std::format("Bun AOT image header, format {}, {}, position independent",
+                              m_image.header().format_version, m_image.is_x86() ? "x86-64" : "ARM64")
+                        : std::format("Bun AOT image header, format {}, {}, linked at 0x{:X}", m_image.header().format_version,
+                              m_image.is_x86() ? "x86-64" : "ARM64", m_image.header().address);
                     color = 0xE6E6FA;
                 } else if (region.name == "functions") {
                     role = "compiled JavaScript functions";
@@ -645,6 +648,9 @@ bool move_addresses(ea_t base, adiff_t delta)
     std::expected<Header, std::string> header = Image::read_header(bytes, ~uint64_t { 0 });
     if (!header)
         return false;
+    // Format 10 has no address in its header and no absolute pointers.
+    if (header->format_version >= 10)
+        return true;
     // put_, not patch_: these are the bytes of an image that was linked at this address.
     ea_t address = base + Header::offset_of_address;
     put_qword(address, get_qword(address) + delta);

@@ -16,8 +16,10 @@ sizes are checked here against the ones that the engine asserts.
 
 The file in the repository is from these commits of oven-sh/WebKit:
   6  6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92
+  7  10a8e1c69ff0cb8ff12985b76a13a181c47772bd
   8  30fda2041ad716a800f28052693172d0655822e1
   8  98ba5155977261a0fdb17431816ab17b7fff031b
+  10 0820451bc8418dc4e1c6c3e0abd991621484276a
 """
 import os
 import re

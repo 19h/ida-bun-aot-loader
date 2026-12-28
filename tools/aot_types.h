@@ -10,6 +10,7 @@ struct AOTFrame { unsigned int calleeSaveRegisters; unsigned __int16 calleeSaves
 enum AOTStringImplFlags : unsigned int { AOTStringIs8Bit = 0x4, AOTStringDidReportCost = 0x8, AOTStringIsAtom = 0x10, AOTStringIsSymbol = 0x20, AOTStringNeverAtomize = 0x40, AOTStringIsInImage = 0x80 };
 struct AOTStringHeader { unsigned int refCount; unsigned int length; const void *characters; unsigned int hashAndFlags; unsigned int unused; };
 struct AOTStringRecord { unsigned int rangeOrIndex; unsigned int hashAndFlags; };
+// Bit 30 was isShorterThanTwo before format 10, which leaves it unused.
 struct AOTStringWord { unsigned int number : 24; unsigned int is16Bit : 1; unsigned int isAtom : 1; unsigned int hasIdentifierNumber : 1; unsigned int hasNoHeader : 1; unsigned int hasText : 1; unsigned int hasListedHash : 1; unsigned int isShorterThanTwo : 1; unsigned int isCoded : 1; };
 struct AOTPlacedString { unsigned int length : 7; unsigned int offset : 25; };
 struct AOTIdentifierByte { unsigned __int8 kind : 3; unsigned __int8 nameClassOrSymbol : 5; };

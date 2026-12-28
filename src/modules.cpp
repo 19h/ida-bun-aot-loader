@@ -499,7 +499,7 @@ void Modules::read_regions()
         regions.add(offset, uint64_t { offset } + 8, 8, "variable that holds a function");
         regions.known_from(offset);
     }
-    // One of these spans per kind of place, always in this order. Format 8 has no last arrays.
+    // One of these spans per kind of place, always in this order. Formats 7 and 8 have no last arrays.
     const auto cleared = pairs_of("staticsClearedEachCollection");
     static constexpr std::pair<uint32_t, std::string_view> kinds[] {
         { 8, "last array that a site made" }, { 136, "cache of property reads" }, { 8, "environment for the next call" },

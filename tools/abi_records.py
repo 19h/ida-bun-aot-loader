@@ -23,6 +23,7 @@ SHIM = """
 #include <cstdint>
 #include <cstddef>
 #include <array>
+#include <atomic>
 #include <type_traits>
 #include <limits>
 #include <bit>

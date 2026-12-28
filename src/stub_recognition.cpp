@@ -588,8 +588,12 @@ void recognise_stubs(
         return;
     const Header& header = image.header();
     for (const CodeOfStubs& code : codes_of_stubs()) {
+        // Format 10 has no code fingerprints of its own yet; format 8 has the same family and form numbers, so its
+        // rows are tried and fits() says whether they still describe the code. Format 7 numbers its families
+        // differently (the 381 families have another order than format 8's 382), so it needs rows of its own.
         const bool version_matches = code.format_version == tables.names->format_version
-            || (tables.names->format_version == 9 && code.format_version == 8);
+            || (tables.names->format_version == 9 && code.format_version == 8)
+            || (tables.names->format_version == 10 && code.format_version == 8);
         if (!version_matches || code.architecture != header.architecture)
             continue;
         Recogniser recogniser(tables, code, code.identity == header.identity, reader, known);

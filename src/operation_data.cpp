@@ -320,7 +320,7 @@ private:
     {
         uint32_t shape = m_image.number24(m_image.element(m_image.table("allocationRows"), row, 6));
         uint64_t layout = m_image.load<uint32_t>(m_image.element(m_image.table("layouts"), shape, 4));
-        uint32_t size_of_layout = m_image.header().format_version < 8 ? 32 : 28;
+        uint32_t size_of_layout = m_image.header().format_version < 7 ? 32 : 28;
         uint32_t count = m_image.load<uint16_t>(m_image.section_offset(Section::ProgramTables, layout, size_of_layout) + 16);
         return { m_image.section_offset(Section::ProgramTables, layout + size_of_layout, uint64_t { count } * 12), count };
     }

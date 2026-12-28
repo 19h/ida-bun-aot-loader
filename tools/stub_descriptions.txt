@@ -1,0 +1,383 @@
+# family;operand names in order (used where the generator names none; ! = wins over the generator, - = none);kind of the immediate (- = none);description, {count} is that of the stub
+CallOperation;-;RuntimeTableOffset;calls the runtime operation whose offset in the runtime table is given, arguments already in place; polls and handles exceptions
+TailCallOperation;-;RuntimeTableOffset;tail-calls a runtime operation (the caller has checked everything itself)
+CallOperationPreservingRegisters;-;RuntimeTableOffset;calls a runtime operation and keeps every register of the caller except the scratch ones
+ThrowAtSite;throwWord;-;throws the error that the throw word describes
+ThrowAtFault;-;-;entered by the fault handler: throws for the access that faulted
+HandleException;-;-;looks up the handler of the pending exception and jumps to it
+HandleExceptionPreservingRegisters;-;-;looks up the handler of the pending exception and jumps to it, from stubs that keep the registers of the caller
+HandleExceptionAtPrologue;-;-;looks up the handler of an exception that came before the frame of the callee was complete
+ThrowStackOverflow;-;-;throws RangeError (stack overflow)
+Catch;-;-;entry of a catch: takes the thrown value out of the VM
+RejectInFrame;-;-;an async function threw: rejects its promise and returns it
+RejectAwaitedCall;-;-;the awaited call threw: rejects in place of a promise
+PollAtPrologue;-;-;function prologue slow path: stack limit, pending work (GC, termination)
+PollAtPrologueWithoutCollecting;-;-;function prologue slow path of functions during which nothing may be collected
+PollAtLoop;-;-;entered at a loop that faulted on the poll page: handles pending work
+PollBeforeEntering;-;-;handles pending work between a runtime call and the return to the caller
+WriteBarrier;object;-;generational write barrier for the cell
+RememberElement;address,value;-;write barrier for one stored element (card or remembered set)
+AllocateCell;!allocationSite;-;allocates a cell for the allocation site and initializes it as the form says ({count} * 16 bytes)
+AllocateCellFromTemplate;!allocationSite,template;-;allocates a cell and copies its body from a template ({count} * 16 bytes)
+InitializeObjectInFrame;!allocationSite,cell;-;initializes an object that lives in the stack frame
+AllocateInstance;constructor,newTarget;-;allocates `this` of a class constructor ({count} * 16 bytes)
+AllocateInstanceOutOfLine;-,-,!-;-;slow path of AllocateInstance
+AllocateExtension;object,-,-;-;gives an object its out-of-line storage ({count} granules)
+AllocateExtensionSlow;-,!-;-;slow path of AllocateExtension
+NewTypedArray;kind,length;-;new TypedArray(length)
+NewTypedArrayOfArray;kind,array;-;new TypedArray(array)
+NewDictionary;-;-;new empty object without prototype-dependent shape (Object.create(null) or {} used as dictionary)
+NewClosure;function,capture0,capture1;-;creates a function object with {count} captured values; the caller stores further ones
+NewSlimClosure;function,capture0,capture1,capture2,capture3;-;creates a small function object without own properties with {count} captured values
+NewSlimClosureInFrame;function,cell,capture0,capture1,capture2,capture3;-;initializes a small function object inside the stack frame
+MakeClosureOfField;function,object;-;creates the closure kept in a field of an object on first use
+ClosureOfTable;-;FunctionID;the one function object of a function that captures nothing, created on first use
+CreateConstant;-;StringCellOrKeyCell;creates the string (or property key) cell of the image on first use; kept in the table of string cells; the number is a row of StringConstants (String) or of the key cells (Key)
+BuiltinCell;-;BuiltinCellNumber;the builtin object of that number, resolved on first use
+CreateConstantAtSite;-;-;like CreateConstant, number in the `test eax, imm32` behind the call
+StoreStringConstant;object;StringCell;stores a string constant into field word {count} of the object
+ToBoolean;value;-;Boolean(value) as boxed boolean
+ValueIsTruthy;value;-;truth of any value in the flags (nz = true)
+LargeValueIsTruthy;value;-;part of ValueIsTruthy for cells and numbers
+IsCallableCell;cell;-;typeof cell === "function" in the flags
+TypeOf;value;-;typeof value
+ThrowUnlessCallable;value;-;TypeError unless the value is callable
+CheckProofOfKinds;value,proof;-;checks a type proof of the compiler (kinds of values) and traps when it is wrong
+CheckProofOfType;value,proof,type;-;checks a type proof of the compiler and traps when it is wrong
+ThrowUnlessForwardedCallCanBeMade;callee,this,arguments;-;checks f.apply(this, arguments) before the arguments are forwarded
+GetGlobalBinding;-;GlobalBindingNumber;reads a global variable or property of globalThis; ReferenceError when absent
+SetGlobalBinding;value;GlobalBindingNumber;assigns a global variable
+Equal;left,right;-;left == right (Loose) or left === right (Strict); StrictInFlags answers in the flags
+RemainderTruth;left,right;-;truth of left % right
+BinaryOperation;left,right;-;binary operator of the form on any two values
+BinaryWithDouble;number,value;-;binary operator between a double and any value, result double
+UnaryOperation;value;-;unary operator of the form on any value
+BoxNumber;!number;-;boxes a double or integer as JSValue
+ToNumberAsDouble;value;-;Number(value) as double
+NumberOfAnyValue;value;-;Number(value)
+ToStringFrontEnd;value;-;front end of the runtime operation ToString
+StringOfAnyValueFrontEnd;value;-;front end of String(value)
+SaveFPRs;-;-;stores the FPRs of the caller below the stack pointer
+RestoreFPRs;-;-;reloads the FPRs stored by SaveFPRs
+MoveFewBytes;to,from,size;-;memmove for small sizes
+ShiftFewElements;butterfly;-;moves the elements of a short array down by one
+ShiftArrayStart;array;-;array.shift() by moving the start of the storage
+GetByVal;base,key;-;base[key]
+GetByValAtIndex;base,key;-;base[key], key known to be int32
+GetByValAskingViewsFirst;base,key;-;base[key], typed arrays tested first
+GetByValKeepingRegisters;base,key;-;base[key], keeps the registers of the caller
+GetByValAtConstantIndex;base,index;-;base[index], index unboxed, keeps registers
+GetByValAtKnownIndex;base;-;base[{count}]
+PutByVal;base,key,value;-;base[key] = value
+PutByValAtIndex;base,key,value;-;base[key] = value, key known to be int32
+PutByValAtConstantIndex;base,index,value;-;base[index] = value, index unboxed
+PutByValAtKnownIndex;base,value;-;base[{count}] = value
+StoreElementOfCompiledObject;base,key,value;-;element store into an object with compiled layout
+GetByValExpecting;base,key;-;base[key], the named typed array kind (or string) tested first
+GetByValAtIndexExpecting;base,index;-;base[index], index int32, the named typed array kind (or string) tested first
+PutByValExpecting;base,key,value;-;base[key] = value, the named typed array kind tested first
+PutByValAtIndexExpecting;base,index,value;-;base[index] = value, index int32, the named typed array kind tested first
+ConstructFrontEnd;callee,newTarget,arguments,count;-;front end of the runtime operation Construct (new callee(...))
+SuperConstructFrontEnd;callee,newTarget,arguments,count;-;front end of super(...)
+CallBoxedBuiltin;-;-;builtin method of the form called with the JS calling convention
+CallMethodOfBuiltinClass;-;Name;receiver.method(...) where the receiver probably is of the builtin class of the form
+TryCallMethodOfBuiltinClass;-;-;receiver.method(...) if the receiver is of the builtin class of the form, else empty
+CallMethodOfBuiltinClassAtSite;-;SiteNumber;receiver.method(...) where the receiver probably is of the builtin class of the form, with a cache for others at the site
+CallFunctionOfBuiltinAtSite;-;SiteNumber;Class.method(...) of a builtin with a cache at the site
+CallMethodOfBuiltinClassWithSharedPattern;-;Name;string method taking a RegExp literal that is not materialized
+CallMethodOfBuiltinClassAtSiteWithSharedPattern;-;SiteNumber;string method taking a RegExp literal that is not materialized, with a cache at the site
+CallMethodOfBuiltinClassByValue;-;-;receiver[key](...) where the callee was already read and probably is the builtin of the form
+CallMethodOfProvenBuiltinClass;-;Name;receiver.method(...), the class of the receiver is proven
+CallMethodOfProvenBuiltinClassByValue;-;-;receiver[key](...) where the callee was already read, the class of the receiver is proven
+CallMethodThatMayBeUnread;-;-;call of a method that the caller may not have read yet (callee empty = read it here)
+CallMethodThatMayBeUnreadInTailPosition;-;-;tail call of a method that the caller may not have read yet (callee empty = read it here)
+CallMethodOfAnyReceiverThatMayBeUnread;-;-;call of a method that the caller may not have read yet, receiver of any class
+ReadMethodAtSiteUnlessReceiverFindsIt;receiver;SiteNumber;reads receiver.method unless the receiver is of the builtin class (then the call finds the builtin itself)
+CallMethodOfTable;receiver,key,value;Name;Map or Set method (form) on a receiver that probably is one
+CallMethodOfProvenTable;receiver,key,value;Name;Map or Set method (form) on a receiver that is proven to be one
+CallCompiledMethodOfArray;-;Name;array.method(callback) with the compiled version of the array method
+CallCompiledMethodOfArrayLending;-;Name;array.method(callback) with the compiled version of the array method; the callback may live in the frame of the caller
+SearchArray;-;Name;some / every / find / findIndex with a callback that is a simple test, done without calling it
+FilterArray;-;Name;array.filter with a simple test, without calling the callback
+MapArrayToTest;-;Name;array.map(x => test) without calling the callback
+FoldArray;-;Name;array.reduce as sum, greatest or least, without calling the callback
+MapArrayToField;-;Name;array.map(x => x.field) without calling the callback
+FoldFieldPairs;-;Name;array.reduce over two fields without calling the callback
+FilterFieldPairs;-;Name;array.filter comparing two fields without calling the callback
+SearchFieldPairs;-;Name;search comparing two fields without calling the callback
+MapFieldPairs;-;Name;array.map computing from two fields without calling the callback
+MapArrayToNumber;-;Name;array.map computing with a constant, without calling the callback
+WeakMapSet;map,key,value;-;weakMap.set(key, value)
+WeakSetAdd;set,key;-;weakSet.add(key)
+StringStartsWith;string,prefix;-;string.startsWith(prefix)
+StringIndexOf;string,search;-;string.indexOf(search)
+MapGet;map,key;-;map.get(key)
+FindKeyInMap;map,key;-;finds the entry of the key in a Map or Set (0 = none)
+FindCharactersInMap;map,characters,length;-;finds the entry whose key is a string with these characters
+MapHas;map,key;-;map.has(key) or set.has(key)
+MapSet;map,key,value;-;map.set(key, value)
+SetAdd;set,key;-;set.add(key)
+MapDelete;map,key;-;map.delete(key)
+SetDelete;set,key;-;set.delete(key)
+NewCompactTable;owner,key,-,value;-;creates the storage of a small Map or Set with its first entry
+GrowCompactTable;owner,key,value;-;enlarges the storage of a small Map or Set
+WeakMapGet;map,key;-;weakMap.get(key)
+WeakMapHas;map,key;-;weakMap.has(key)
+WeakSetHas;set,key;-;weakSet.has(key)
+NewMap;-;-;new Map()
+NewSet;-;-;new Set()
+NewWeakMap;-;-;new WeakMap()
+NewWeakSet;-;-;new WeakSet()
+NewIterator;object,kind;-;iterator object of a Map, Set or array
+MapNextFrontEnd;owner,table,entry,result;-;front end of the runtime operation that steps through a Map
+SetNextFrontEnd;owner,table,entry,result;-;front end of the runtime operation that steps through a Set
+NextSetElement;iterator;-;next element of a Set iteration
+RegExpMatch;regExp,string,-,-,record;-;runs a RegExp object; the form says what is returned
+FinishRegExpExec;objectOrRecord,string,record;-;makes the result array of exec out of the last match
+StringReplaceRegExpMayNotMatch;string,regExp,replacement;-;string.replace(regExp, ...) that first tests whether anything matches
+NewRegExpLiteral;record,flags,cellNumber,shared;-;new RegExp object of a literal
+RegExpMatchLiteral;regExpOrString,string;RegExpNumber;runs a RegExp literal; the form says what is returned; WithoutObject: no RegExp object is made (operand = string only)
+RegExpTest;string,regExp,record;-;regExp.test(string)
+EnterClosure;-;-;entry of every compiled function object called with the JS calling convention: adapts the argument count and enters its code
+EnterSlimClosure;-;-;entry of every small compiled function object called with the JS calling convention
+EnterModuleBody;-;-;entry of the body of a module called with the JS calling convention
+EnterClosureWithLoadedArguments;-;-;entry of compiled function objects with the arguments already in registers
+EnterClosureForConstruct;-;-;entry of compiled function objects called with new
+StartModuleThatRunTimeNames;-;-;starts the module chosen by the runtime
+StartModule;module;-;evaluates a module
+CallValue;-;-;callee(...) with {count} arguments, callee any value
+CallValueWithoutThis;-;-;callee(...) with {count} arguments, callee any value; sets `this` to undefined
+CallValueCell;-;-;callee(...) with {count} arguments, callee is a cell
+CallValueCellWithoutThis;-;-;callee(...) with {count} arguments, callee is a cell; sets `this` to undefined
+CallValueFunctionOfEngine;-;-;callee(...) with {count} arguments, callee is a function of the engine (host or builtin)
+CallValueLending;-;-;callee(...) where the named arguments are closures living in the frame of the caller
+CallValueWithCount;count;-;callee(...) with the number of arguments in a register
+CallCellWithCount;count;-;callee(...) with the number of arguments in a register, callee is a cell
+CallNotClosureWithCount;count;-;callee(...) with the number of arguments in a register, callee is not a compiled function
+CallBoundFunction;count;-;callee(...) with the number of arguments in a register, callee is a bound function
+ConstructValue;count;-;new callee(...) or super(...)
+ResolveCallValue;callee;-;looks up what has to be called for a callee: returns the word of its code
+CallEngineCallee;count;-;calls a function of the engine (host, builtin or not callable)
+CallEngineFunction;count;-;calls a JSFunction of the engine
+CallWithArray;array;-;callee(...array)
+CallWithList;list,count;-;callee(...list), list in memory
+CallWithWordsAndArray;count;-;callee(a, b, ...array)
+TailCallWithList;callee,this,count,list,bytesAboveFrameRecord;-;tail call with a list of arguments
+ConstructWithArray;callee,newTarget,list;-;new callee(...list)
+CallFromArgumentListFrame;count,valueEntry;-;calls from the frame that holds a long argument list
+CallFromArgumentListFrameWithWords;count,valueEntry;-;calls from the frame that holds a long argument list, with words above the frame record
+ReturnFromArgumentListFrame;-;-;return address that removes the argument list frame
+CallHostFunction;-;-;calls a host function with the JS calling convention ({count} arguments)
+CallHostFunctionWithoutBoxedCall;-;-;calls a host function that has no compiled version ({count} arguments)
+CallHostFunctionThatMayBeUnfetched;-;-;calls a host function that may have to be resolved first ({count} arguments)
+CallHostFunctionCheckingResult;-;-;calls a host function and checks the declared type of the result ({count} arguments)
+CallHostFunctionThatMayBeUnfetchedCheckingResult;-;-;calls a host function that may have to be resolved first and checks the declared type of the result
+CallHostFunctionWithCount;count;-;calls a host function with the number of arguments in a register
+CallHostGetter;-;-;calls a host getter
+FindBoxedCall;-;-;finds the compiled version of a builtin for a callee
+CallInternalFunction;-;-;calls an InternalFunction (constructor of the engine such as Map or Error)
+CallDirectFunction;-;DirectFunctionOffset;calls a C function of a native binding directly (offset into builtinBindings.directFunctions)
+ChangedClosureHasNumber;closure;FunctionID;callee === that function? for function objects whose type changed (flags)
+NumberOfChangedClosure;closure;-;function number of a function object whose type changed
+CheckProofOfClosure;value,proof;-;checks a proof of the compiler about the callee and traps when it is wrong
+GetById;base;Name;base.name
+GetByIdKeepingRegisters;base;Name;base.name, keeps the registers of the caller
+GetByIdOutsideSlotKeepingRegisters;base;Name;base.name where the field is empty in the object, keeps the registers of the caller
+ReadOwnSlot;object;Name;reads field word {count} of an object; when empty goes on with base.name
+ReadOwnSlotKeepingRegisters;object;Name;reads field word {count} of an object; when empty goes on with base.name; keeps the registers of the caller
+GetByIdAfterFrontProbe;base,slot;Name;base.name after the first cache was asked
+GetByIdHashed;base;Name;base.name for names without a column in the front cache
+GetByIdCheckingColumn;base;Name;base.name, name number may be 0xffff or larger
+GetByIdOfSymbolOfRealm;base;Name;base[symbol] for a well-known symbol
+GetByIdOfSilentSlot;base;Name;base.name for a field that is not in the key order
+GetByIdOutsideSlot;base;Name;base.name when the own field is empty
+GetByIdOfEmptySlot;base;Name;base.name for a field that was never set
+GetByIdOfFieldLeftOut;base;Name;base.name for a field without storage in this object
+GetByIdOfNarrowCellInExtension;base;Name;base.name for a compressed pointer in the extension
+GetByIdOfCell;base;Name;base.name, base is a cell
+InById;base;Name;"name" in base, or hasOwn
+ReadFieldInExtension;object;-;reads a field in the out-of-line storage, granule {count}; the form says its width and place
+ReadSlot;base,slotHeader,slotPayload,name;-;handler of a property cache for one kind of slot
+ReadSlotExit;base,name;-;leaves the handlers for the runtime
+ThroughProxy;!proxy,-,!-,!-;-;calls the trap of a Proxy
+SlotCannot;base,slotHeader,slotPayload,getterSetter,value;-;the handler cannot finish: does the rest (form) in the runtime
+CallGetterOfAnswer;base,getterSetter;-;calls the getter that a cache found
+ReturnCapture;base,answer;-;returns a captured variable that stands in place of a property
+GetterByAccessTable;base;Name;getter by the access table of the class
+GetByIdAtSite;receiver,siteCache;Name;receiver.name with a cache at the site
+GetByIdOfObjectAtSite;receiver,siteCache;Name;receiver.name with a cache at the site, receiver is a cell
+PutByIdAtSite;receiver,value,siteCache;Name;receiver.name = value with a cache at the site
+FindReplaceableValue;receiver,siteCache;Name;finds the place of a plain data property for read-modify-write
+GetLengthAtSite;value;Name;value.length
+GetLengthRunningNoCode;value;Name;value.length unless that would run code
+LengthIs;value;Name;value.length === {count} (flags)
+GetSizeOfTable;value;Name;value.size
+ReadAtSite;receiver;SiteNumber;receiver.name, name and cache belong to the site
+ReadTruthAtSite;receiver;SiteNumber;truth of receiver.name (flags)
+ReadTruthAtSiteAskingStructureFirst;receiver;SiteNumber;truth of receiver.name (flags), tests the remembered structure first
+ReadAtSiteAskingStructureFirst;receiver;SiteNumber;receiver.name, tests the remembered structure first
+ReadAtSiteRunningNoCode;receiver;SiteNumber;receiver.name unless that would run code (then empty)
+ReadAtSiteUnlessAsMade;receiver;SiteNumber;receiver.name unless the object still is as its literal made it
+ReadAnswerAtSite;receiver,place,key,operand;SiteNumber;handler of a site answer
+ReadBehindSite;receiver;SiteNumber;site cache missed: reads and remembers
+ReadSizeOfTableAtSite;receiver;SiteNumber;receiver.size
+ReadLengthAtSite;receiver;SiteNumber;receiver.length
+GetterAtSite;receiver;SiteNumber;getter function of receiver.name
+SetterAtSite;receiver;SiteNumber;setter function of receiver.name
+FindsNameAtSite;receiver;SiteNumber;"name" in receiver, or hasOwn
+FindsNoExtraPropertyAtSite;object;SiteNumber;true when the object has no property besides its fields (flags)
+CallToStringAtSite;-;SiteNumber;receiver.toString()
+CallMethodAtSite;-;SiteNumber;receiver.name(...) with {count} arguments
+CallMethodAtSiteLending;-;SiteNumber;receiver.name(...) with {count} arguments; the named ones are closures living in the frame of the caller
+PrivateGet;object,classToken;PrivateField;object.#name (immediate = field index, higher bits = offset in the cell for known representations)
+PutKnownField;object,value;FieldRecordOffset;object.name = value for a field known by its record in the layout
+PutByIdOnce;object,value;Name;object.name = value at code that runs once (no cache)
+CreateKnownField;object,value;FieldRecordOffset;part of PutKnownField: first store of the field
+PutBooleanOrDoubleField;object,value,!record;FieldRecordOffset;part of PutKnownField for unboxed fields
+PutValueThatSlotRefuses;object,value;FieldRecordOffset;part of PutKnownField: value does not fit the representation
+TryGetSuperById;holder;Name;super.name without running code
+GetSuperBaseOfClassObject;home;-;the prototype that super reads from, by the home object
+GetSuperBaseOfClass;home;ClassRank;the prototype that super reads from, by the rank of the class
+CallMethodById;-;Name;receiver.name(...) with {count} arguments, no site
+CallMethodByIdLending;-;Name;receiver.name(...) with {count} arguments, no site; the named ones are closures living in the frame of the caller
+InstanceOf;value,!constructorOrPrototype;GlobalBindingOrBuiltinCell;value instanceof X; NameSeenByScripts / NameOfGlobalObject: X is a global binding number; PrototypeThatIsBuiltin: builtin cell number
+PutById;object,value;Name;object.name = value
+PutByIdAfterFrontProbe;object,value,slot;Name;part of PutById after the first cache was asked
+PutByIdHashed;object,value;Name;object.name = value for names without a column in the front cache
+PutByIdOfSymbolOfRealm;object,value;Name;object[symbol] = value for a well-known symbol
+PutByIdBehindFieldTable;object,value;Name;part of PutById after the field table was asked
+StoreSlot;base,slotHeader,slotPayload,name,value;-;handler of a property cache for one kind of store
+StoreSlotExit;base,name,value;-;leaves the handlers for the runtime
+CopyObjectFrontEnd;source,layout,-,-;-;{...source} without the excluded names (object spread and rest)
+CopyAllDataProperties;target,source;-;copies all own properties of source (spread into an object)
+AssignToNewObjectFrontEnd;target,source,-,-;-;Object.assign({}, source)
+CopyObjectAndDefineFrontEnd;source,-,-,-;-;{...source, name: value}
+DidCreateField;object,slotKey;-;notes that a field was created (order of keys)
+DidCreateFieldOfSlot;object;SlotKey;notes that the field at a constant slot was created (order of keys; bit 15: out of line)
+PutSlotOrAdd;object,value;SlotKey;stores a field at a constant slot and notes its creation (bit 15: out of line)
+PutSlotOrAddAtKeyInRegister;object,value,slotKey;-;stores a field at the slot in a register and notes its creation (bit 15: out of line)
+GetByValCached;base,key;-;base[key] with the cache for keyed reads
+GetByValCachedCells;base,key;-;base[key] with the cache for keyed reads, both are cells
+GetByValCachedAtPlace;base,key;-;part of the cached base[key]: the place was found
+GetByValCachedBehindPlaces;base,key;-;part of the cached base[key]: the places missed
+GetByValCachedOrOwnAccessor;base,key;-;base[key] with the cache for keyed reads; answers an own accessor as such
+GetByValRunningNoCode;base,key;-;base[key] unless that would run code
+GetByValCachedKeepingRegisters;base,key;-;GetByValCached that keeps the registers of the caller
+GetByValCachedCellsKeepingRegisters;base,key;-;GetByValCachedCells that keeps registers
+GetByValCachedAtPlaceKeepingRegisters;base,key;-;GetByValCachedAtPlace that keeps registers
+GetByValCachedBehindPlacesKeepingRegisters;base,key;-;GetByValCachedBehindPlaces that keeps registers
+GetByValOfKeyOfPair;base,first,second;-;base[`${first}${second}`] without making the string
+GetSuperByVal;base,key,receiver;-;super[key]
+ReflectSet;target,key,value,receiver;-;Reflect.set
+InByValCached;base,key;-;key in base, or hasOwn
+DeleteByIdCached;base,name;-;delete base.name
+DeleteByValCached;base,key;-;delete base[key]
+PutByValCached;base,key,value;-;base[key] = value with the cache for keyed stores
+DefineByValCached;base,key,value;-;{[key]: value}
+ToPropertyKey;value;-;ToPropertyKey(value)
+ToThis;value;-;`this` of a sloppy function
+ArrayLiteral;element0,element1,element2,element3;-;[a, b, c, d] with {count} elements
+ArrayLiteralWithInt32;element0,element1,element2,element3;-;[a, b, c, d] with {count} elements, some are int32
+ArrayLiteralOfNumbers;element0,element1,element2,element3;-;[a, b, c, d] with {count} elements, all numbers
+ArrayLiteralWithRoom;element0,element1,element2,element3;-;[a, b, c, d] with {count} elements and room for more
+ArrayLiteralToGrow;element0;-;[a] that will be appended to
+ArrayLiteralWithDouble;kinds,number0,number1,number2,number3;-;array of doubles
+ArrayLiteralWithDoubleSlow;kinds,number0,number1,number2,number3;-;slow path of ArrayLiteralWithDouble
+NewCopyOnWriteArray;allocationSite,elements;-;array literal of constants, elements shared until written
+ListOwnKeys;object;-;Object.keys(object)
+NewEmptyArray;-;-;[] with the capacity of the form
+NewEmptyArrayWithCapacity;capacity;-;[] with room for a number of elements
+NewArrayWithLength;length;-;new Array(length)
+NewArrayOfLength;length;-;new array of that length whose elements are filled in at once
+NewArrayOfGiven;length;-;new array of that length for given elements
+NewArrayFromBuffer;elements,length;-;array out of values in memory
+NewArrayOfList;list,count;-;array out of a list of values
+NewArrayOfHolesSlow;-,-;-;slow path of NewArrayWithLength
+NewArrayFrontEnd;-,-;-;front end of the runtime operation NewArray
+NewEmptyArrayAtSite;site;-;[] whose kind of elements is learned at the site
+NewArrayWithLengthAtSite;site,length;-;new Array(length) whose kind of elements is learned at the site
+ArraySlice;array,start,end;-;array.slice(start, end)
+CreateArguments;callee,arguments,count,-;-;arguments object
+CreateMappedArguments;callee,arguments,count,environment,-;-;arguments object of a sloppy function
+ArrayPush;array,value;-;array.push(value)
+ArrayPushOfKnownKind;array,value,kind;-;part of ArrayPush
+AppendElements;array,source;-;array.push(...source), source is an array
+AppendMembers;array,set;-;array.push(...set)
+AppendValuesOfMap;array,map;-;array.push(...map.values())
+ListOfIterable;iterable;-;[...iterable]
+AppendIterable;array,iterable;-;appends all values of an iterable (spread in an array literal)
+DestructureIterable;iterable,target,count;-;[a, b] = iterable
+ArrayPutAtIndex;array,index,value;-;array[index] = value, array proven
+StoreWideningIntegers;array,index,value;-;stores while an int32 array turns into doubles
+ArrayPutAtNumber;array,value,index;-;array[index] = value, array proven, index double
+ReserveArrayCapacity;array,capacity;-;makes room before a loop of pushes
+SetArrayLength;array,length;-;array.length = length
+ArrayGetAtIndex;array,index;-;array[index], array proven
+ArrayGetAtNumber;array,index;-;array[index], array proven, index double
+ArrayIndexOfString;array,string,start;-;array.indexOf(string)
+ArrayIndexOfValue;array,value;-;array.indexOf(value) or includes
+RopeCharacters;string;-;characters of a rope (concatenated string)
+RopeCharactersAroundRange;string,start,end;-;characters of a rope around a range
+SubstringCharacters;string;-;characters of a substring
+FlattenString;string;-;makes a rope flat
+StringCodeUnitAt;string,index;-;string.charCodeAt(index)
+StringsAreEqual;left,right;-;left === right, both strings
+StringBuilderAppendString;builder,string;-;appends to a string builder
+StringBuilderDiscard;builder;-;drops a string builder
+StackStringBuilderAppendString;builder,string,length;-;appends to a string builder in the frame
+DistinctStringsAreEqual;left,right;-;string === string for different cells
+StringEqualsValue;string,value;-;string === value
+StringEqualsNullable;string,value;-;string === value, value string, null or undefined
+NullableStringsAreEqual;left,right;-;both string, null or undefined
+NullableStringsAreLooselyEqual;left,right;-;string == string, both string, null or undefined
+CompareStrings;left,right;-;order of two strings
+FindCharacter8;characters,length,character,start;-;memchr for Latin-1
+FindText8;characters,length,text,textLength,start;-;memmem for Latin-1
+ConcatenateKeyOfPair;first,second;-;`${first}${second}` used as key
+IntegerToString;integer;-;String(integer)
+DoubleToString;number;-;String(number)
+Concatenate;first,second,third;-;concatenates {count} strings
+ConvertAndConcatenate;first,second,third;-;converts the operand to a string and concatenates; the operands that the form names (First, Second, Third) are constants: rows of StringConstants instead of cells
+ConcatenateWithConstants;first,second,third;-;concatenates; the operands that the form names are constants: rows of StringConstants instead of cells
+ConcatenateInteger;!first,!second,!third;-;concatenates strings and an int32
+Substring;string,start,end;-;string.substring(start, end)
+CharacterAt;string,index;-;string[index] or charAt
+StringEqualsLiteral;string;StringID;string === literal
+ValueEqualsLiteral;value;StringID;value === literal
+StringEqualsCharacters;string;TextOffset;string === literal of {count} Latin-1 characters at the offset in Text (flags)
+ValueEqualsCharacters;value;TextOffset;value === literal of {count} Latin-1 characters at the offset in Text (flags)
+StringEqualsLiteralOfLength;string,!packedText;-;string === literal of {count} characters packed in the register (flags)
+ValueEqualsLiteralOfLength;value,!packedText;-;value === literal of {count} characters packed in the register (flags)
+StringSwitchCase;string,table;-;index of the case of a switch over strings
+ValueSwitchCase;value,table;-;index of the case of a switch over strings, for any value
+NarrowCharactersOfString;string;-;Latin-1 characters of a string, 0 when it has others
+NewPromise;-;-;new pending promise
+NewPromiseBeforeBody;-;-;promise of an async function, made before its body (keeps the argument of the form)
+ReturnFulfilledPromise;value;-;returns a promise fulfilled with the value
+PromiseThen;promise,handler,-;-;promise.then(onFulfilled) or .catch(onRejected)
+NewReactionChain;description,handlers,promise,word0,word1,word2;-;chain of compiled then handlers ({count} words)
+StartReactionChain;promiseOrValue,chain;-;attaches a chain of handlers
+IsNotThenable;value;-;true when the value has no `then`
+ResolveReturnedPromise;promise,value,other;-;resolves the promise of an async function
+ReturnAsyncResult;promise,value;-;return in an async function
+ReturnAsyncResultInTailPosition;promise,value;-;return in an async function: removes the frame too; the form says which registers are restored
+AwaitBySavingFrame;awaited,siteWord;-;await: saves the frame on the heap and returns to the event loop, resumes at the caller
+AwaitWithSavedFrame;awaited,!savedFrame,siteWord;-;part of await with a frame that already exists
+SuspendGenerator;generator,value,siteWord;-;yield or await in a generator
+StepGenerator;generator,value,resumeMode;-;generator.next / throw / return
+ResumeSteppedGenerator;generator,value,resumeMode,saved;-;resumes the frame of a generator
+EnterSavedFrame;-;-;entry of a microtask that resumes a saved async frame
+ResumeNextJob;-;-;takes the next microtask without leaving compiled code
+HandlerOfJobReturn;-;-;return address behind a handler run as job
+EnterHandlerOfJob;-;-;entry of a microtask that runs a compiled then handler
+EnterGeneratorFrame;saved,value,resumeMode;-;copies a saved frame to the stack and enters it
+RestoreSavedFrameToStack;saved,-,-;-;copies a saved frame to the stack
+StepAsyncGenerator;generator,value,resumeMode,saved,siteWord;-;for await / yield* step of an async generator
+RunAsyncGeneratorStep;generator,value,resumeMode,-,saved,siteWord;-;runs one step of an async generator
+StepAsyncIteratorInEngine;iterator,value,resumeMode,saved,siteWord;-;step of an async iterator that is not compiled
+NewHeapFrame;function,size;-;heap copy of a frame for a generator or async function
+NewAsyncGenerator;function;-;new async generator object
+CallHostFunctionLookingUpBoxedCall;-;-;CallHostFunction that first looks for a compiled version (v8)
+CallHostFunctionWithExecutable;-;-;CallHostFunction entered with the executable known (v8)
+CallValueCellBehindSlimTest;-;-;CallValueCell after the test for small closures failed (v8)
+StepNativeIteratorFrontEnd;iterator;-;front end of the runtime operation StepNativeIterator (v8)

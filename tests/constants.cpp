@@ -1,5 +1,7 @@
 // Small in-memory images. No Bun installation or running IDA required.
 #include "aot_image.hpp"
+#include "find_image.hpp"
+#include "packed_numbers.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -9,13 +11,13 @@ using namespace bunaot;
 
 namespace {
 
-using Bytes = std::vector<uint8_t>;
-
-void check(bool condition)
+void check(bool condition, const char* what = "string constant test failed")
 {
     if (!condition)
-        throw std::runtime_error("string constant test failed");
+        throw std::runtime_error(what);
 }
+
+using Bytes = std::vector<uint8_t>;
 
 void put(Bytes& bytes, size_t offset, uint32_t value)
 {
@@ -88,7 +90,7 @@ Bytes fixture(bool pic)
 int main()
 {
     for (bool pic : { false, true }) {
-        auto image = Image::create(fixture(pic), 1024).value();
+        auto image = Image::create(fixture(pic)).value();
         check(image.constant_count() == 5);
         auto placed = image.string_constant(0).value();
         check(placed.value == "A\xc3\xa9" && placed.range.value().offset == text);
@@ -104,17 +106,77 @@ int main()
         for (auto invalid : { 0u, 0x10000002u, 0x18000004u, 0x98000001u, 0xb8000001u }) {
             auto bytes = fixture(pic);
             put(bytes, constants + 4, invalid);
-            auto damaged = Image::create(std::move(bytes), 1024).value();
+            auto damaged = Image::create(std::move(bytes)).value();
             check(!damaged.string_constant(1));
             check(damaged.string_constant(2).value().value == "XYZ");
         }
         auto bytes = fixture(pic);
         put(bytes, constants, 0xffffffff);
-        check(!Image::create(bytes, 1024).value().string_constant(0));
+        check(!Image::create(bytes).value().string_constant(0));
         put(bytes, 500, 4); // no space for all four hashes
-        check(!Image::create(bytes, 1024));
+        check(!Image::create(bytes));
         bytes = fixture(pic);
         bytes.resize(constants + 1);
-        check(!Image::create(bytes, 1024));
+        check(!Image::create(bytes));
+    }
+
+    {
+        Bytes bytes = fixture(false);
+        bytes[88] = 1; // validates
+        bytes[89] = 1; // omitsFunctionSource
+        bytes[90] = 1; // ASCII x86-64
+        bytes[91] = 1; // wide references
+        bytes[92] = 1; // admitted code
+        bytes[94] = 1; // verifiesFastPathAnswers
+        put(bytes, 96, 0); // zero double
+        put(bytes, 104, 5); // markedBlockCageShift
+        put(bytes, 340, 7); // maxRegExpOutputSize
+        put(bytes, 348, 15); // codeGranuleShift
+        auto image = Image::create(bytes).value();
+        const Header& header = image.header();
+        check(header.uses_wide_references());
+        check(header.validates && header.omits_function_source && header.admitted_code && header.verifies_fast_path_answers);
+        check(header.architecture == static_cast<Architecture>(1));
+        check(header.reference_width == 1 && header.image_form == 0);
+        check(header.marked_block_cage_shift == 5 && header.max_regexp_output_size == 7 && header.code_granule_shift == 15);
+        check(header.size_class_progression == 0.0);
+    }
+
+    {
+        // Numbers wider than 32 bits survive the packed reader, and read() still refuses them.
+        const uint64_t value = 0x1234567890ull;
+        Bytes packed;
+        uint64_t rest = value;
+        while (rest >= 0x80) {
+            packed.push_back(static_cast<uint8_t>(rest | 0x80));
+            rest >>= 7;
+        }
+        packed.push_back(static_cast<uint8_t>(rest));
+        VarintReader reader(packed);
+        check(reader.read64() == value);
+        check(reader.at_end());
+        VarintReader narrow(packed);
+        bool refused = false;
+        try {
+            (void)narrow.read();
+        } catch (const FormatError&) {
+            refused = true;
+        }
+        check(refused);
+    }
+
+    {
+        // An image embedded behind a container that names no section is found by the bounded scan.
+        Bytes file(96, 0xaa);
+        Bytes image = fixture(false);
+        file.insert(file.end(), image.begin(), image.end());
+        auto reader = [&](uint64_t offset, void* buffer, size_t size) {
+            if (offset > file.size() || size > file.size() - offset)
+                return false;
+            std::memcpy(buffer, file.data() + offset, size);
+            return true;
+        };
+        auto found = find_image(reader, file.size()).value();
+        check(found.offset == 96 && found.size == image.size() && found.container == "scan");
     }
 }

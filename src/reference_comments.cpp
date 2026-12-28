@@ -340,6 +340,15 @@ public:
 
     void compare(const Step& step, const Comparison& comparison, const Step* jump, Tracker& tracker) override
     {
+        if (m_facts.identifier_slots && jump
+            && (jump->condition == Condition::Equal || jump->condition == Condition::NotEqual)) {
+            if (const auto key = tracker.compared_identifier(step); key && *key && *key < m_sources.image.header().end_of_identifiers
+                && m_sources.image.key_kind(*key) == KeyKind::Text) {
+                comment(step.at, Topic::Data, bunaot::quoted(m_sources.image.key(*key)));
+                refer(step.at, Space::Name, *key);
+                return;
+            }
+        }
         if (m_sources.names_boxed_constants) {
             if (const std::optional<uint32_t> value = small_value_tested_by(step, comparison, jump, tracker);
                 value && is_boxed_constant(*value)) {
@@ -1004,7 +1013,7 @@ void References::annotate(const Functions& functions, const Modules& modules, An
     sources.single_characters = m_instance.field("singleCharacterStrings");
     sources.class_prototypes = m_instance.field("classPrototypes");
     sources.identifiers = m_instance.field("programIdentifiers");
-    if (!sources.identifiers)
+    if (!sources.identifiers && m_image.header().format_version < 10)
         sources.identifiers = m_instance.field("image.stringRecords");
     for (const Constants::Constant& constant : m_constants.constants()) {
         if (constant.kind == Constants::Kind::StringSwitch)

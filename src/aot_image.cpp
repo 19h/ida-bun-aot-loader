@@ -586,28 +586,45 @@ void Image::read_tables()
     }
     if (!names)
         fail("no names for format version {}", m_header.format_version);
-    uint64_t start = section_offset(Section::ProgramTables, 0, offset_of_ranges + names->program_tables.size() * sizeof(Range));
+    std::vector<std::string_view> table_names(names->program_tables.begin(), names->program_tables.end());
+    const bool format7 = m_header.format_version == 7 && names->format_version == 7;
+    if (format7)
+        std::erase(table_names, "staticsLayout"); // The generated names can be from either revision.
+    const uint64_t directory_size = offset_of_ranges + table_names.size() * sizeof(Range);
+    const uint64_t start = section_offset(Section::ProgramTables, 0, directory_size);
     if (load<uint32_t>(start) != program_tables_magic)
         fail("they have no magic");
+    // joinTableParts pads its header to eight bytes with zeroes. Where the later format 7 has four
+    // padding bytes, the earlier one has the offset of moduleStartSteps, even when that table is empty.
+    const uint64_t section_size = m_header.section(Section::ProgramTables).size;
+    const bool older_format7 = format7 && directory_size + 4 <= section_size && load<uint32_t>(start + directory_size);
+    if (older_format7) {
+        const Range last = load<Range>(section_offset(Section::ProgramTables, directory_size, sizeof(Range)));
+        if (last.offset < directory_size + sizeof(Range) || last.offset % 4
+            || uint64_t { last.offset } + uint64_t { last.size } * 4 > section_size)
+            fail("the format 7 moduleStartSteps range does not fit the program tables");
+        const auto runs = std::ranges::find(table_names, "staticsRuns");
+        if (runs == table_names.end())
+            fail("no staticsRuns in the format 7 directory");
+        table_names.insert(runs, "staticsLayout");
+    }
     std::vector<Table> tables;
     Range by_hash {};
-    for (size_t index = 0; index < names->program_tables.size(); ++index) {
+    for (size_t index = 0; index < table_names.size(); ++index) {
         Range range = load<Range>(start + offset_of_ranges + index * sizeof(Range)); // whose size counts elements
-        if (names->program_tables[index] == "identifiersByHash")
+        if (table_names[index] == "identifiersByHash")
             by_hash = range;
         uint64_t offset = start + range.offset;
         if (range.size && offset >= m_header.size)
-            fail("table {} is at 0x{:x}", names->program_tables[index], offset);
+            fail("table {} is at 0x{:x}", table_names[index], offset);
         // Each element has a byte at least. A count that lies must not make others go through billions of them.
         const uint32_t count = range.size ? static_cast<uint32_t>(std::min<uint64_t>(range.size, m_header.size - offset)) : 0;
-        tables.push_back({ offset, count, names->program_tables[index] });
+        tables.push_back({ offset, count, table_names[index] });
     }
     // Machine code probes this table without testing a bound (image/AOTImage.cpp: hasWellFormedIdentifiersByHash).
     if (m_header.format_version >= 10 && by_hash.size) {
-        const uint64_t minimum = offset_of_ranges + names->program_tables.size() * sizeof(Range);
-        const uint64_t size_of_tables = m_header.section(Section::ProgramTables).size;
         const uint64_t end = uint64_t { by_hash.offset } + uint64_t { by_hash.size } * sizeof(uint32_t);
-        if (by_hash.offset < minimum || by_hash.offset % alignof(uint32_t) || end > size_of_tables || by_hash.size < 4)
+        if (by_hash.offset < directory_size || by_hash.offset % alignof(uint32_t) || end > section_size || by_hash.size < 4)
             fail("the table identifiersByHash is not well formed");
         const uint64_t at = start + by_hash.offset;
         const uint32_t slots = load<uint32_t>(at);
@@ -620,6 +637,7 @@ void Image::read_tables()
             fail("the table identifiersByHash is not well formed");
     }
     m_tables = std::move(tables);
+    m_older_format7_tables = older_format7;
 }
 
 void Image::read_closures()
@@ -998,10 +1016,12 @@ std::expected<StringHeaderInfo, std::string> Image::string_header(uint32_t id) c
             const uint32_t place = load<uint32_t>(record);
             result.flags = load<uint32_t>(record + 4);
             result.is_16bit = result.flags >> 24 & 1;
-            // Format 10 has no atom flag in a record: an identifier is a name by its number.
-            result.is_atom = m_header.format_version >= 10 ? id > 0 && id < m_header.end_of_identifiers : (result.flags >> 25 & 1);
             if (!result.flags)
                 return result;
+            // Format 10 materializes atoms from the records of text identifiers. Symbols resolve through the runtime.
+            result.is_atom = m_header.format_version >= 10
+                ? id != 0 && id < m_header.end_of_identifiers && key_kind(id) == KeyKind::Text
+                : (result.flags >> 25 & 1);
             if (const uint32_t length = place & 0xff) {
                 result.value = text(place >> 8, length, result.is_16bit);
                 result.range = range_in_text(*this, place >> 8, length, result.is_16bit);

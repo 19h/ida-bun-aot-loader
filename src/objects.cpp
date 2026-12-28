@@ -162,9 +162,7 @@ private:
 
 Objects::Record Objects::read_record(uint64_t place) const
 {
-    // Formats 7 and later have the size and the number of key orders in 16 bits each.
-    const bool is_long = m_image.header().format_version < 7;
-    const uint64_t size_of_layout = is_long ? 32 : 28;
+    const uint32_t size_of_layout = m_image.layout_record_size();
     uint64_t at = m_image.section_offset(Section::ProgramTables, place, size_of_layout);
     auto word = [&](uint64_t offset) { return m_image.load<uint32_t>(at + offset); };
     auto half = [&](uint64_t offset) { return m_image.load<uint16_t>(at + offset); };
@@ -173,7 +171,7 @@ Objects::Record Objects::read_record(uint64_t place) const
     if ((bits & 15) > static_cast<uint32_t>(Layout::Kind::ModuleNamespace) || place % 4)
         fail("layout record at 0x{:x} is of kind {}", at, bits & 15);
     Record record { .start = at, .end = 0, .at = at, .kind = static_cast<Layout::Kind>(bits & 15), .index = word(4), .shape = word(8),
-        .size = is_long ? word(12) : half(12), .field_count = half(16) };
+        .size = size_of_layout == 32 ? word(12) : half(12), .field_count = half(16) };
     if (half(18) % 3)
         fail("layout record at 0x{:x} has {} words of operands", at, half(18));
     record.operand_count = half(18) / 3;

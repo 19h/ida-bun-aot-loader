@@ -216,6 +216,9 @@ public:
     Table table(std::string_view name) const;
     uint64_t element(const Table&, uint64_t index, size_t size) const;
     const std::vector<Table>& tables() const { return m_tables; }
+    // The earlier format 7 directory includes staticsLayout and uses format 6's LayoutData.
+    bool has_older_format7_tables() const { return m_older_format7_tables; }
+    uint32_t layout_record_size() const { return m_header.format_version < 7 || m_older_format7_tables ? 32 : 28; }
     // A word of the fixed part in front of the ranges of the tables.
     uint32_t program_word(uint64_t offset) const;
 
@@ -291,6 +294,7 @@ private:
     std::vector<uint8_t> m_bytes;
     Header m_header {};
     std::vector<Table> m_tables;
+    bool m_older_format7_tables { false };
     std::optional<ClosureRange> m_closures;
     Table m_sources {}; // sourceFunctions
     std::vector<uint32_t> m_function_starts;

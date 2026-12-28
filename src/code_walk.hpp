@@ -71,6 +71,7 @@ struct Step {
     uint8_t width { 8 }; // of the operation in bytes; those of 4 clear the upper half
     uint8_t shift { 0 };
     bool is_value_here { false }; // the constant is an operand of this instruction: its number is `value_number`
+    bool is_bit_test { false };   // x86 TEST reads two operands but does not compare the pointers for equality
     uint8_t value_number { 1 };
     uint32_t written { 0 };
     int64_t value { 0 };
@@ -123,6 +124,8 @@ struct Value {
         Instance,      // address `number` in the instance area
         Stack,         // address `number`, from the stack pointer at the start
         InstanceField, // what is at `number` in the instance area
+        IdentifierSlotAddress, // image.identifierSlots + byte offset `number`
+        IdentifierSlot, // pointer loaded from slot `number` in format 10
         Loaded,        // from address `of` + index * scale + `number`
         Shifted,       // `of` >> 3: a reference in 32 bits
         Entry,         // register `number` when the code was entered
@@ -155,7 +158,7 @@ struct Value {
     {
         return kind == other.kind && kind != Kind::Unknown && number == other.number && of == other.of
             && index == other.index && scale == other.scale && width == other.width && !cell == !other.cell
-            && kind != Kind::Loaded && kind != Kind::InstanceField;
+            && kind != Kind::Loaded && kind != Kind::InstanceField && kind != Kind::IdentifierSlot;
     }
 };
 
@@ -185,7 +188,7 @@ class Tracker {
 public:
     using Kind = Value::Kind;
 
-    Tracker(bool is_x86)
+    Tracker(bool is_x86, std::optional<int32_t> identifier_slots = {})
         : m_instance(is_x86 ? static_cast<uint8_t>(x86::r13) : static_cast<uint8_t>(arm64::x26))
         , m_cage(is_x86 ? static_cast<uint8_t>(x86::r14) : static_cast<uint8_t>(arm64::x25))
         , m_stack(is_x86 ? static_cast<uint8_t>(x86::rsp) : arm64_sp)
@@ -195,6 +198,7 @@ public:
         , m_arguments(is_x86
                   ? 1u << x86::rdi | 1u << x86::rsi | 1u << x86::rdx | 1u << x86::rcx | 1u << x86::r8 | 1u << x86::r9
                   : 0xffu)
+        , m_identifier_slots(identifier_slots)
     {
     }
 
@@ -259,6 +263,8 @@ public:
     uint32_t object_of(const Memory& memory);
     // Offset from the instance register, if that is what a memory operand addresses.
     std::optional<int64_t> place_in_instance(const Memory& memory) const;
+    // Identifier whose slot is compared with JSString::m_value.
+    std::optional<uint32_t> compared_identifier(const Step& step) const;
     // A reference of 32 bits as one of 64.
     uint32_t cell_of(uint32_t identity);
 
@@ -340,6 +346,7 @@ private:
     }
 
     uint32_t address(const Memory& memory, uint8_t width, uint32_t at);
+    std::optional<uint32_t> identifier_slot_offset(const Memory& memory) const;
 
     uint32_t load(const Step& step);
 
@@ -358,6 +365,7 @@ private:
     uint8_t m_registers;
     uint32_t m_saved;
     uint32_t m_arguments;
+    std::optional<int32_t> m_identifier_slots;
     bool m_has_shapes { false }; // one of the values has one
     std::vector<Value> m_values;
     std::vector<United> m_united; // by the last call of unite()

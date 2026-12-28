@@ -21,8 +21,9 @@ using generated::EngineLayout;
 constexpr std::string_view name_of_keys = "AOTKey";
 constexpr std::string_view name_of_entries = "AOTRuntimeOffset";
 
-std::string header_types(const Header& header)
+std::string header_types(const Image& image)
 {
+    const Header& header = image.header();
     std::string sections;
     for (std::string_view name : section_names)
         sections += std::format("  AOTRange {};\n", name);
@@ -87,8 +88,8 @@ struct AOTImageHeader {{
   unsigned int numberOfStringWords;
   unsigned int numberOfCodedTexts;
   unsigned int numberOfPlacedConstants;
-}};
-)", sections, header.entries_used_words);
+{}}};
+)", sections, header.entries_used_words, image.has_older_format7_tables() ? "  unsigned __int64 fingerprintOfLayouts;\n" : "");
     if (header.format_version >= 10) {
         for (const auto& [from, to] : { std::pair<std::string_view, std::string_view> { "unsigned __int64 address;", "unsigned __int64 unused;" },
                  { "unsigned char imageForm;", "unsigned char unused;" } }) {
@@ -302,7 +303,7 @@ Types::Types(const Image& image, const EngineInstance& engine_instance, const In
 
 void Types::declare_image()
 {
-    m_declarations.push_back(header_types(m_image.header()));
+    m_declarations.push_back(header_types(m_image));
     m_declarations.push_back(program_table_types(m_image));
 }
 

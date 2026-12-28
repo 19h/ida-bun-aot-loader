@@ -25,12 +25,13 @@ def verify_types():
         assert tif and tif.is_enum(), name
 
 
-def verify(report):
+def verify(report, analyzed=False):
     verify_types()
     base = ida_nalt.get_imagebase()
     code = base + ida_bytes.get_qword(base + 40)
     constants = report['constants']
     uses = []
+    inline_indices = []
     for start, end in report['functions']:
         fn = ida_funcs.get_func(code + start)
         assert fn and (fn.start_ea, fn.end_ea) == (code + start, code + end), hex(start)
@@ -49,10 +50,25 @@ def verify(report):
             assert len(refs) == 1 and refs[0].to == base + target, hex(ea)
             mnemonic = ida_ua.print_insn_mnem(ea).lower()
             if report['arm'] and mnemonic == 'bl':
-                assert ida_bytes.is_dword(ida_bytes.get_flags(ea + 4))
-                assert ida_bytes.get_dword(ea + 4) == index
-                assert ea + 8 in idautils.CodeRefsFrom(ea, False)
+                following = ea + 4
+                original = ida_bytes.get_original_dword(following)
+                # The inline indices in these fixtures encode UDF #index. The register-argument
+                # calls return to ordinary instructions, whose bytes must survive import.
+                if original < len(constants):
+                    assert original == index, hex(ea)
+                    assert ida_bytes.get_dword(following) == 0xd503201f, hex(following)
+                    assert ida_ua.print_insn_mnem(following).lower() == 'nop', hex(following)
+                    inline_indices.append(index)
+                    if analyzed:
+                        assert following + 4 in idautils.CodeRefsFrom(following, True), hex(following)
+                else:
+                    assert ida_bytes.get_dword(following) == original, hex(following)
+                if analyzed:
+                    assert following in idautils.CodeRefsFrom(ea, True), hex(ea)
             uses.append((ea, index, mnemonic))
+    if report['arm']:
+        expected_inline = [0, 2, 3, 4, 5] if len(constants) == 7 and not report.get('probe') else []
+        assert sorted(inline_indices) == expected_inline, inline_indices
     if report.get('probe'):
         # The expanded analysis also reads a direct cell load, so the remaining lookalikes must add no use of their own.
         assert len(uses) == 1 and uses[0][1] == 5, uses
@@ -75,11 +91,11 @@ try:
         print('LITERAL CHECK PASSED')
         ida_pro.qexit(0)
     ida_auto.auto_wait()
-    assert verify(report) == initial
+    assert verify(report, analyzed=True) == initial
     for ea, _, _ in initial:
         ida_auto.plan_ea(ea)
     ida_auto.auto_wait()
-    assert verify(report) == initial
+    assert verify(report, analyzed=True) == initial
     print('LITERAL CHECK PASSED', ida_kernwin.get_kernel_version())
 except Exception:
     traceback.print_exc()

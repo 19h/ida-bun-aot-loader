@@ -69,6 +69,7 @@ struct CodeFacts {
         , size_of_shared_code(image.header().shared_code_size)
         , closure_words(instance.field("closureWords"))
         , closure_cells(instance.field("closureCells"))
+        , identifier_slots(image.header().format_version >= 10 ? instance.field("image.identifierSlots") : std::nullopt)
     {
         read_effects();
     }
@@ -106,6 +107,7 @@ struct CodeFacts {
     // Fields of the instance.
     std::optional<int32_t> closure_words;
     std::optional<int32_t> closure_cells;
+    std::optional<int32_t> identifier_slots;
     std::vector<uint32_t> closure_of_cell; // by its number in the table of function objects
     std::vector<Effect> effects; // by entry
     std::vector<bool> reads_property; // by entry: gives back the value of the property that it has the name of
@@ -143,7 +145,7 @@ public:
         : m_code(code)
         , m_objects(objects)
         , m_visitor(visitor)
-        , m_tracker(code.decoder.is_x86())
+        , m_tracker(code.decoder.is_x86(), code.identifier_slots)
     {
     }
 

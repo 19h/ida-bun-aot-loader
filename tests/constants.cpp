@@ -1,7 +1,13 @@
 // Small in-memory images. No Bun installation or running IDA required.
 #include "aot_image.hpp"
+#include "code_walk.hpp"
+#include "builtins.hpp"
 #include "engine.hpp"
+#include "engine_instance.hpp"
 #include "find_image.hpp"
+#include "instance.hpp"
+#include "modules.hpp"
+#include "objects.hpp"
 #include "packed_numbers.hpp"
 
 #include <algorithm>
@@ -21,6 +27,56 @@ void check(bool condition, const char* what = "string constant test failed", std
 }
 
 using Bytes = std::vector<uint8_t>;
+
+void check_identifier_comparisons()
+{
+    // The slot and JSString word from the format 10 loop.ts image on x86-64.
+    walk::Tracker x86_tracker(true, 0x1948);
+    x86_tracker.enter();
+    auto x86_step = [&](std::initializer_list<uint8_t> bytes) {
+        x86::Instruction instruction;
+        check(x86::decode({ bytes.begin(), bytes.size() }, instruction));
+        walk::Step step = walk::from_x86(instruction, 0);
+        auto key = x86_tracker.compared_identifier(step);
+        x86_tracker.apply(step);
+        return key;
+    };
+    x86_step({ 0x4d, 0x8b, 0x95, 0x48, 0x19, 0, 0 }); // MOV R10,[R13+1948h]
+    x86_step({ 0x41, 0xbc, 0x30, 0xce, 0, 0 });       // MOV R12D,0CE30h
+    x86_step({ 0x4d, 0x01, 0xd4 });                   // ADD R12,R10
+    x86_step({ 0x4d, 0x8b, 0x24, 0x24 });             // MOV R12,[R12]
+    x86_step({ 0x49, 0x8b, 0x59, 8 });                // MOV RBX,[R9+8]
+    check(x86_step({ 0x49, 0x39, 0xdc }) == 0x19c6);  // CMP R12,RBX
+    check(x86_step({ 0x4d, 0x39, 0x61, 8 }) == 0x19c6); // CMP [R9+8],R12
+    check(x86_step({ 0x49, 0x3b, 0x5a, 16 }) == 2);  // CMP RBX,[R10+16]
+    check(!x86_step({ 0x49, 0x3b, 0x5a, 17 }));       // unaligned slot
+    check(!x86_step({ 0x49, 0x85, 0xdc }));            // TEST R12,RBX
+    check(!x86_step({ 0x4d, 0x85, 0xe4 }));            // TEST R12,R12 (empty slot)
+    check(!x86_step({ 0x4d, 0x39, 0x61, 16 }));        // another member of the subject
+    check(!x86_step({ 0x4c, 0x39, 0x64, 0x24, 8 }));   // CMP [RSP+8],R12 (stack spill)
+    check(!x86_step({ 0x4d, 0x39, 0x62, 8 }));        // CMP [R10+8],R12 (another slot)
+
+    walk::Tracker arm_tracker(false, 0x1948);
+    arm_tracker.enter();
+    auto arm_step = [&](uint32_t word) {
+        std::array<walk::Step, 3> steps;
+        check(walk::from_arm64(word, 0, 0, steps) == 1);
+        auto key = arm_tracker.compared_identifier(steps[0]);
+        arm_tracker.apply(steps[0]);
+        return key;
+    };
+    arm_step(0xf94ca74c); // LDR X12,[X26,#1948h]
+    arm_step(0xd299c60d); // MOV X13,#0CE30h
+    arm_step(0xf2a0000d); // MOVK X13,#0,LSL #16
+    arm_step(0x8b0c01ae); // ADD X14,X13,X12
+    arm_step(0xf84001ce); // LDUR X14,[X14]
+    arm_step(0xf840816f); // LDUR X15,[X11,#8]
+    check(arm_step(0xeb0f01df) == 0x19c6); // CMP X14,X15
+    arm_step(0xf86d698e);                   // LDR X14,[X12,X13]
+    check(arm_step(0xeb0e01ff) == 0x19c6); // CMP X15,X14
+    arm_step(0xb940118e);                   // LDR W14,[X12,#16]
+    check(!arm_step(0xeb0e01ff));
+}
 
 void put(Bytes& bytes, size_t offset, uint32_t value)
 {
@@ -96,10 +152,79 @@ Bytes fixture(uint32_t version)
     return b;
 }
 
+Bytes format7_layout_fixture(bool older)
+{
+    Bytes bytes = fixture(7);
+    constexpr uint32_t program = 1024;
+    constexpr uint32_t program_size = 1024;
+    bytes.resize(program + program_size);
+    put(bytes, 32, bytes.size());
+    put(bytes, 40, bytes.size());
+    auto section = [&](Section id, uint32_t start, uint32_t size) {
+        put(bytes, 112 + unsigned(id) * 8, start);
+        put(bytes, 116 + unsigned(id) * 8, size);
+    };
+    section(Section::Text, text, 16);
+    section(Section::Identifiers, text + 16, 16);
+    put(bytes, 484, 1); // reserved identifier zero
+    section(Section::ProgramTables, program, program_size);
+    for (unsigned index = unsigned(Section::ProgramTables) + 1; index < section_count; ++index)
+        section(Section(index), bytes.size(), 0);
+
+    put(bytes, program, 0x44505943);
+    put(bytes, program + 32, 2); // first environment shape
+    put(bytes, program + 36, 2); // number of layout indices
+    const uint32_t table_count = older ? 103 : 102;
+    auto range = [&](unsigned index, uint32_t offset, uint32_t count) {
+        put(bytes, program + 68 + index * 8, offset);
+        put(bytes, program + 72 + index * 8, count);
+    };
+    // The writer also assigns offsets to empty ranges, including moduleStartSteps at the end.
+    for (unsigned index = 0; index < table_count; ++index)
+        range(index, program_size, 0);
+    range(2, 896, 2); // layouts[1]
+    put(bytes, program + 900, 912);
+    if (older)
+        range(45, 976, 1); // staticsLayout
+    range(older ? 53 : 52, 980, 4); // identifiersByHash
+
+    const uint32_t record = program + 912;
+    put(bytes, record + 4, 1); // layout index
+    put(bytes, record + 8, 1); // shape
+    put(bytes, record + 12, older ? 0x10020u : 7u << 16 | 32u); // size (and short numberOfOrders)
+    put(bytes, record + 16, 1); // one field, no operands
+    put(bytes, record + (older ? 32 : 28) + 8, 16); // JSValue field at offset 16
+    return bytes;
+}
+
 } // namespace
 
 int main()
 {
+    check_identifier_comparisons();
+    for (bool older : { false, true }) {
+        const Image image = Image::create(format7_layout_fixture(older)).value();
+        check(image.tables().size() == (older ? 103 : 102));
+        check(image.table("staticsLayout").count == (older ? 1 : 0));
+        check(image.table("staticsRuns").count == 0);
+        check(image.table("identifiersByHash").offset == 1024 + 980);
+        check(image.tables().back().name == "moduleStartSteps");
+        const EngineInstance engine(image);
+        const InstanceLayout instance(image, engine);
+        const Builtins builtins(image);
+        const Modules modules(image, builtins, instance);
+        const Objects objects(image, instance, modules);
+        const Layout* layout = objects.find_layout(1);
+        check(layout && layout->size == (older ? 0x10020u : 32u));
+        check(layout->fields.size() == 1 && layout->fields[0].offset == 16);
+    }
+    {
+        Bytes bytes = format7_layout_fixture(true);
+        put(bytes, 1024 + 884, 888); // The final moduleStartSteps cannot point inside this directory.
+        const Image image = Image::create(std::move(bytes)).value();
+        check(image.tables().empty());
+        check(std::ranges::any_of(image.warnings(), [](const std::string& message) { return message.contains("moduleStartSteps"); }));
+    }
     for (uint32_t version : { 6u, 7u, 8u, 10u }) {
         auto created = Image::create(fixture(version));
         if (!created)

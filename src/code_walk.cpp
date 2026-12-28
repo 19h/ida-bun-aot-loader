@@ -556,6 +556,7 @@ Step from_x86(const x86::Instruction& instruction, uint32_t at)
         break;
     }
     case 0x84: case 0x85:
+        step.is_bit_test = true;
         step.width = code == 0x84 ? 1 : general;
         if (has_memory) {
             // test memory, register: the register is the mask, often loaded with a constant before.
@@ -806,6 +807,66 @@ std::optional<int64_t> Tracker::place_in_instance(const Memory& memory) const
     return in(memory.base).number + memory.displacement;
 }
 
+// The compiler can fold the slot offset into a load, add it to the table pointer
+// first, or split it across several instructions. Index and pointer can occur in
+// either order in an unscaled addition.
+std::optional<uint32_t> Tracker::identifier_slot_offset(const Memory& memory) const
+{
+    if (!m_identifier_slots || memory.is_place || memory.base == no_register)
+        return std::nullopt;
+    const Value* base = &in(memory.base);
+    const Value* index = &in(memory.index);
+    if (memory.scale == 1 && base->is(Kind::Number) && memory.index != no_register)
+        std::swap(base, index);
+    int64_t offset = memory.displacement;
+    if (base->is(Kind::IdentifierSlotAddress))
+        offset += base->number;
+    else if (!base->is(Kind::InstanceField) || base->number != *m_identifier_slots || base->width != 8)
+        return std::nullopt;
+    if (memory.index != no_register) {
+        if (!index->is(Kind::Number) || static_cast<uint64_t>(index->number) > UINT32_MAX)
+            return std::nullopt;
+        offset += index->number * memory.scale;
+    }
+    return static_cast<uint64_t>(offset) <= UINT32_MAX ? std::optional(static_cast<uint32_t>(offset)) : std::nullopt;
+}
+
+std::optional<uint32_t> Tracker::compared_identifier(const Step& step) const
+{
+    if (!m_identifier_slots || step.action != Action::Compare || step.width != 8 || step.is_bit_test)
+        return std::nullopt;
+    // object/AOTCellFormat.cpp asserts that JSString::offsetOfValue() == 8.
+    constexpr int64_t string_value = 8;
+    auto can_be_cell = [&](const Value& base) {
+        return base.is(Kind::Unknown) || base.is(Kind::Entry) || base.is(Kind::Loaded) || base.is(Kind::Property)
+            || base.is(Kind::Object) || base.is(Kind::FreeCell)
+            || (base.is(Kind::InstanceField) && base.width == 8 && base.number != *m_identifier_slots);
+    };
+    auto is_string_word = [&](const Value& value) {
+        return value.is(Kind::Loaded) && value.width == 8 && !value.index && value.number == string_value
+            && can_be_cell(this->value(value.of));
+    };
+    const Value& from = in(step.from);
+    const Memory& memory = step.memory;
+    if (memory.is_used) {
+        if (from.is(Kind::IdentifierSlot) && !memory.is_place && memory.base != no_register
+            && memory.displacement == string_value
+            && (memory.index == no_register ? can_be_cell(in(memory.base)) : in(memory.base).is(Kind::Cage) && memory.scale == 8))
+            return static_cast<uint32_t>(from.number);
+        if (is_string_word(from)) {
+            if (const auto offset = identifier_slot_offset(memory); offset && *offset % 8 == 0)
+                return *offset / 8;
+        }
+    } else {
+        const Value& to = in(step.to);
+        if (from.is(Kind::IdentifierSlot) && is_string_word(to))
+            return static_cast<uint32_t>(from.number);
+        if (to.is(Kind::IdentifierSlot) && is_string_word(from))
+            return static_cast<uint32_t>(to.number);
+    }
+    return std::nullopt;
+}
+
 uint32_t Tracker::cell_of(uint32_t identity)
 {
     if (!identity)
@@ -957,6 +1018,10 @@ uint32_t Tracker::address(const Memory& memory, uint8_t width, uint32_t at)
         return add(Kind::Place, memory.displacement, at);
     if (memory.base == no_register)
         return 0;
+    if (width == 8 && m_identifier_slots) {
+        if (const auto offset = identifier_slot_offset(memory))
+            return add(Kind::IdentifierSlotAddress, *offset);
+    }
     const uint32_t base = identity(memory.base);
     const Value origin = m_values[base];
     if (memory.index != no_register) {
@@ -999,6 +1064,10 @@ uint32_t Tracker::load(const Step& step)
         return 0;
     if (memory.base == no_register)
         return 0;
+    if (memory.width == 8 && m_identifier_slots) {
+        if (const auto offset = identifier_slot_offset(memory); offset && *offset % 8 == 0)
+            return add(Kind::IdentifierSlot, *offset / 8);
+    }
     const uint32_t base = identity(memory.base);
     const Value origin = m_values[base];
     if (memory.index == no_register) {

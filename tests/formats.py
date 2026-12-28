@@ -99,10 +99,10 @@ def check_summary(dump, path, version):
     assert 'program_tables 102' in lines, lines
     assert not any(line.startswith('warning ') for line in lines), [line for line in lines if line.startswith('warning ')]
     notes = subprocess.check_output([dump, path, '--notes'], encoding='utf-8')
-    line = 'StringHeader 0x1 Symbol.iterator [well-known symbol]'
+    symbol = ' StringHeader 0x1 Symbol.iterator [well-known symbol]'
+    assert any(line.endswith(symbol) for line in notes.splitlines())
     if version == 10:
-        line += ' [atom]'  # format 10 derives the atom flag from the identifier number
-    assert line in notes, [text for text in notes.splitlines() if text.startswith('comment @1c6')][:5]
+        assert any(' StringHeader ' in line and line.endswith('"name" [atom]') for line in notes.splitlines())
 
 
 def check_bad_hash_table(dump, image, directory, name, change):

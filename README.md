@@ -362,7 +362,7 @@ On ARM64 the loader reads the base displacement from a shared indexed load. A si
    On ARM64 the argument can be `mov w0, #10` or a `movz` / `movk` pair. The helper adds the page displacement to `x26`, then loads `[x17, x0, lsl #2]`.
 
 2. **A direct cell read.** In `tests/loop.ts`, `mov ecx, [r13+60014h]` loads constant 5, `"odd number "`. The following `lea rdx, [r14+rcx*8]` expands the reference. ARM64 adds a page displacement, loads a 32-bit cell and expands it relative to `x25`.
-3. **A call on an empty cell.** The helper reads the index through the saved return address. On x86-64 it reads the immediate of a following `test eax, 5`. On ARM64 it reads a raw word and advances the return address by four bytes. IDA shows that word as data and a reference to the continuation. Other calls can also precede a word that looks like `udf #0`, so the loader checks the helper before interpreting the word.
+3. **A call on an empty cell.** The helper reads the index through the saved return address. On x86-64 it reads the immediate of a following `test eax, 5`. On ARM64 it reads a raw word and advances the return address by four bytes. The loader records the index in a comment and patches the word to a NOP in the IDA database so analysis can follow the continuation. IDA retains the original bytes. With `-Obun_aot:no-patches`, the loader keeps the original word and adds a code reference from the call to the continuation. Calls that take their index in a register need no patch.
 
 ## Shared stubs
 
@@ -395,7 +395,7 @@ The first word of the [instance](#the-instance) points to a table of pointers in
 
 ## Program tables and modules
 
-The ProgramTables section starts with a magic (`0x44505943`), sizes and the closure range. At offset 68 follows a `{offset, count}` for each table: 102 in formats 7 and 10, 103 in formats 6, 8 and 9 (which add `identifiersOfEngineNames`; format 7 drops format 6's `staticsLayout`). Offsets are relative to the section start, but **a table can lie outside the section**: `shapeSetBits` is at the start of the constants, behind the code.
+The ProgramTables section starts with a magic (`0x44505943`), sizes and the closure range. At offset 68 follows a `{offset, count}` for each table. Format 6 and early format 7 have 103 entries, including `staticsLayout`. Later format 7 drops that entry and has 102. Formats 8 and 9 have 103 entries, including `identifiersOfEngineNames`, and format 10 drops that entry. Offsets are relative to the section start. A table can lie outside the section. For example, `shapeSetBits` begins in the constants behind the code.
 
 | Tables | Group | Interesting ones |
 |---|---|---|
@@ -593,11 +593,11 @@ A separate load of Claude Code 2.1.358 for Linux x86-64 in IDA 9.6 took 24.7 s a
 ### Limits
 
 - Literal recovery follows direct control flow from each JavaScript function entry and tracks immediate arguments within a basic block. It can miss indirect branches, unrecognized helper variants and values computed at runtime. It handles both narrow and wide runtime reference tables; some ambiguous assignments remain only warnings. The summary counts unresolved candidates only where a pattern was recognized.
-- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header, or 8 per record in position-independent, format-9 and format-10 images).
+- To look up a property-name StringID, index `StringHeaders` by its ID. Fixed-address images use 24-byte headers. Position-independent images, including format 10, use 8-byte records. On format 10, a recognized comparison against the atom in `image.identifierSlots[id]` gets a comment naming the text and a reference to its record.
 - Side tables, stack maps and fault sites are parsed for their headers, bounds and element tables; the compressed per-site streams are not expanded into IDA data items. Runtime types and object tables are summarized row by row, not as full structs with every field typed.
 - WebAssembly code only gets a segment.
 - Rebasing the database adjusts string-header pointers and metadata references; absolute addresses in tables that the loader did not type are unchanged.
-- Formats 7 and 10 are read and analyzed with their own engine tables, instance layouts and ABI constants. Format 10's `identifiersByHash` table is checked for the well-formedness that its runtime expects. No executable compiled by an engine of format 7 or 10 has been tested yet: the integration test converts the format 8 example to both formats. Format 7 code fingerprints and format 7/10 built-in lists are not generated yet; format 7 leaves unlisted stubs unnamed, and format 10 tries the format 8 stub fingerprints and built-in list only after their fit checks pass.
+- Stub and built-in names depend on the engine build. Format 7 leaves unlisted stubs unnamed. Format 10 tries the format 8 stub fingerprints and built-in list, and applies names only when the image passes the fit checks.
 
 ## Implementation notes
 
@@ -624,7 +624,7 @@ tools/gen_tables.py        generates aot_tables.inc and ABI tables
 
 **The input is not trusted.** Every read goes through a bounds check that throws, and nothing is allocated on the word of a count that was not compared with the size of its section. An error in the header fails the load. An error in one table becomes a warning, and the rest of the image still loads.
 
-**Format versions.** 6, 7, 8, 9 and 10 are accepted. Format 7 has 102 program tables (no `staticsLayout`), 381 stub families, 652 runtime entries and a 28-byte `LayoutData`; its instance layouts differ from format 6. Format 9 uses reordered StringHeaders and can store position-independent records. Format 10 is always position-independent, has 102 program tables (no `identifiersOfEngineNames`), stores every StringHeaders row as an 8-byte `ImageStringRecord`, treats every identifier as an atom, validates `identifiersByHash`, and has its own instance layout with `image.identifierSlots` and `identifierProbe`. Anything else is refused with a message, since guessing would give plausible nonsense.
+**Format versions.** The loader accepts formats 6 through 10. Format 7 has two layouts. The 103-entry program directory goes with a 32-byte `LayoutData`, and the 102-entry directory goes with a 28-byte record. Format 9 uses reordered StringHeaders and can store position-independent records. Format 10 is always position-independent and stores StringHeaders as 8-byte `ImageStringRecord` rows. The runtime materializes atoms for text identifiers and resolves symbols and private names by their key kind. The loader validates `identifiersByHash` and recognizes inline identifier comparisons through `image.identifierSlots`.
 
 **Names of enumerators can be wrong even if the version is right**, because enumerators move whenever somebody adds a stub family. The loader therefore tests a set of names against the image: each stub key must have a family, form, count and frame that exist, and no bit of `entriesUsed` may be set behind the last known entry. If no set fits, stubs and the runtime table stay without names and the output window says so. All else still works.
 
@@ -676,16 +676,20 @@ Checked with the sample:
 |---|---:|---|---:|---:|---:|
 | `texts.ts`, Linux x86-64 and ARM64, each | 8 | fixed | 5 | 14 / 14 | 14 |
 | `loop.ts`, Linux x86-64 and ARM64, each | 8 | fixed | 16 | 7 / 7 | 14 |
+| `texts.ts`, Linux x86-64 and ARM64, each | 10 | position-independent | 5 | 14 / 14 | 14 |
+| `loop.ts`, Linux x86-64 and ARM64, each | 10 | position-independent | 16 | 7 / 7 | 14 |
 | Claude Code 2.1.358, Linux x86-64 | 6 | fixed | 326,311 | 149,070 / 208,415 | 411,006 |
 | same, Linux ARM64 | 6 | fixed | 325,540 | 156,137 / 208,415 | 423,064 |
 | same, macOS ARM64 | 6 | position-independent | 327,278 | 157,871 / 211,263 | 426,748 |
 | same, Windows x86-64 | 6 | position-independent | 326,579 | 148,843 / 208,023 | 411,214 |
 
-The two examples were compiled with Bun 1.5.0 on Linux, using QEMU for ARM64. In IDA 9.6 the tests check function bounds, literal values, reference targets and ARM64 inline data before and after autoanalysis, on reanalysis and after reopening. IDA 9.3 also retained all 14 references after analysis of x86-64 `texts.ts` and ARM64 `loop.ts`. For the four large images the reference counts are observations at load time. They give no independent measure of how many uses the pass missed.
+The format 8 examples were compiled with Bun 1.5.0 on Linux, using QEMU for ARM64. In IDA 9.6 the tests check function bounds, literal values, reference targets and ARM64 inline indices before and after autoanalysis, on reanalysis and after reopening. IDA 9.3 also retained all 14 references after analysis of x86-64 `texts.ts` and ARM64 `loop.ts`. For the four large images the reference counts are observations at load time. They give no independent measure of how many uses the pass missed.
+
+Bun preview `e82bb3811` compiled the format 10 examples. On both architectures IDA 9.6 labeled the comparisons against `"marmalade"`, `"gooseberry"` and `"elderflower"` in `loop.ts` and linked each to its StringHeaders record. The comments and references survived autoanalysis and reopening. These three identifier comparisons are counted separately from the string constants in the table. The preview also reported unmatched stub and built-in names. [Bun preview build](https://github.com/oven-sh/bun/pull/51583)
 
 On the macOS ARM64 image, IDA 9.6 failed to create one JavaScript function and 21 shared stubs. The same 22 entries failed at `bfb2359`. They contain `FJCVTZS`, which the ARM processor module did not decode in this test. The literal pass can follow execution past that instruction. All other recorded entries in the four large images were present at import, with matching ends wherever the image specifies one.
 
-The format 8 `texts.ts` image was also converted to formats 7 and 10 (with format 10's 8-byte records, unused header address and removed `identifiersOfEngineNames` table) and parsed without warnings and loaded in IDA with all 14 literal references. Real images from engines of formats 7 or 10, WebAssembly images and running the loader on Windows or macOS remain unverified.
+The integration suite also converts the format 8 `texts.ts` image to formats 7 and 10. Format 7 coverage uses converted fixtures and the two upstream directory definitions. An engine-built format 7 image, WebAssembly images, and native IDA imports on Windows and macOS remain unverified.
 
 ### Running the tests
 
@@ -702,7 +706,7 @@ For ARM64 under QEMU, pass the command as a CMake list, for example `-DBUNAOT_TE
 ## References
 
 - [oven-sh/WebKit, `Source/JavaScriptCore/aot`](https://github.com/oven-sh/WebKit/tree/6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92/Source/JavaScriptCore/aot), at the commit of the sample's engine. Its `README.md` describes the compiler.
-- [Format 7 tables](https://github.com/oven-sh/WebKit/tree/10a8e1c69ff0cb8ff12985b76a13a181c47772bd/Source/JavaScriptCore/aot) and [format 10 tables](https://github.com/oven-sh/WebKit/tree/0820451bc8418dc4e1c6c3e0abd991621484276a/Source/JavaScriptCore/aot), the sources of the generated format 7 and 10 names.
+- [Early format 7 layout](https://github.com/oven-sh/WebKit/tree/57ca0aca91b8eff5bda32284ac723d3b6c154d7e/Source/JavaScriptCore/aot), [later format 7 layout](https://github.com/oven-sh/WebKit/tree/10a8e1c69ff0cb8ff12985b76a13a181c47772bd/Source/JavaScriptCore/aot) and [format 10 layout](https://github.com/oven-sh/WebKit/tree/0820451bc8418dc4e1c6c3e0abd991621484276a/Source/JavaScriptCore/aot).
 - [Format 8 string encoding](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/image/AOTImageText.h) and [instance layout](https://github.com/oven-sh/WebKit/blob/30fda2041ad716a800f28052693172d0655822e1/Source/JavaScriptCore/aot/runtime/AOTInstanceLayout.h).
 - `image/AOTImageFormat.h`: header, sections, function tables
 - `image/AOTImageText.h`, `image/AOTPrefixCode.h`: strings

@@ -61,7 +61,7 @@ with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_R
 
 Open the result in IDA and pick "Bun AOT image (JavaScriptCore)". The loader adds comments and cross-references for recognized literal uses during import. Open a fresh database to get them.
 
-To inspect the metadata without IDA, run `build/aot_dump <image> [--items] [--string-constants]`. The last option prints each literal's index, word offset, storage, encoding, byte range and escaped value. Offsets are relative to the image. Coded strings have no contiguous text range. Only the IDA loader analyzes instructions.
+To inspect the metadata without IDA, run `build/aot_dump <image> [--items] [--notes] [--tables] [--exits] [--string-constants]` or `--help`. `--items` prints every code item, `--notes` every comment, name, reference, type and operand, `--tables` the program tables, `--exits` the function exits found by analysis, and `--string-constants` each literal's index, word offset, storage, encoding, byte range and escaped value. Offsets are relative to the image. Coded strings have no contiguous text range. Only the IDA loader analyzes instructions.
 
 ## Background
 
@@ -130,7 +130,7 @@ All integers are little endian. `Number24` is an unsigned 24-bit integer in thre
 | 48 | u64 | `codeSize` | |
 | 56 | u64 | `address` | that the image is linked to |
 | 64 | u64 | `executableSize` | executable part of the code region |
-| 72 | u32 | `formatVersion` | 6 and 8 are known |
+| 72 | u32 | `formatVersion` | 6, 8 and 9 are known (7 and 10 are refused) |
 | 76 | u32 | `sizeOfCodeOfStart` | code to read ahead at startup |
 | 80 | u64 | `targetFeatures` | CPU features |
 | 88 | u8[8] | rest of the options | `validates`, `omitsFunctionSource`, `architecture` (0 ARM64, 1 x86-64), `referenceWidth`, `admittedCode`, `imageForm`, `verifiesFastPathAnswers`, reserved |
@@ -544,15 +544,17 @@ A little later, `mov r10d, 65757274h` is not an ID. It is the text `true`, compa
 
 | In the image | In IDA |
 |---|---|
-| header, sections, parts of the code | one segment each, with the right permissions; image base set |
-| compiled functions | functions with exact bounds, and a comment with index, FunctionID, source function, class, kind and `length` |
+| header, sections, parts of the code | one segment each, with the right permissions, a repeatable role/range comment and a background color; image base set; program comment describing format, architecture, flags and options |
+| compiled functions | functions with exact bounds, and a comment with index, FunctionID, source function, class, kind and `length`; catches and finallys get `FUNC_CATCH`/`FUNC_UNWIND`, non-body entries get `FUNC_LIB` |
 | shared stubs with a key | functions named after the key; stubs of families that never return are marked so |
 | regular expressions | functions with the pattern and flags as comment |
-| strings with text in Text | string literals of 4 bytes and more |
-| recognized literal uses | an escaped preview and a persistent read reference to the exact text, including short strings, or to the constant word for coded or empty text |
-| program tables | names (`pt_modules`) and element counts |
-| modules that are entry points | entry points |
-| header, string header, runtime table | types `AOTImageHeader`, `AOTStringHeader`, `AOTRuntimeTable`, `AOTInstance` |
+| strings with text in Text | string literals of 4 bytes and more; StringConstants, StringWords, StringHeaders, LongStrings and Identifiers are named and commented |
+| recognized literal uses | an escaped preview and a persistent read reference to the exact text, including short strings, or to the constant word for coded or empty text; calls to constants, places, comparisons and jump tables also get references |
+| program tables | names (`pt_modules`) and element counts; metadata tables (modules, modules requests, paths, layouts, allocation forms, object tables, runtime types) get per-row comments, names and references |
+| modules that are entry points | entry points, named after the module when its name is known |
+| header, string header, runtime table | types `AOTImageHeader`, `AOTStringHeader`, `AOTStringHeaderV9`, `AOTRuntimeTable`, `AOTInstance`, `AOTRecordedOptions`, `AOTImageFlag`, `AOTFieldTableEntry`, `AOTFieldRecordIndex`, `AOTTypedArrayType` |
+| machine code in JavaScript functions | operand types/comments for `AOTInstance`, `AOTRuntimeTable` and `JSType` operands, and register variables named after the function, part, stub, thunk, RegExp, FFI or WebAssembly item |
+| anchors in pseudocode | `StringConstant[n]` comments on matching expressions, plus `case` labels, `try` braces and property/data comments where the decompiler places them |
 
 ### Names
 
@@ -564,6 +566,9 @@ A little later, `mov r10d, 65757274h` is not an ID. It is the text `true`, compa
 | `stub_CallBoxedBuiltin_ArrayPop_n1` | stub: family, form, count, then caller frame, register and immediate where the key has them |
 | `stub_..._operationAOT...` | stub that calls this runtime operation |
 | `re_1099`, `re_1099_16bit` | code of regular expression 1099 for Latin-1 and UTF-16 subjects |
+| `str_<id>_<piece>`, `longstr_<n>`, `strconst_<n>`, `strhash_<n>` | string word pieces, long string ranges, StringConstants rows and their trailing hashes |
+| `layoutset_<n>`, `mtdep_<n>`, `type_<n>`, `allocform_<n>`, `module_<n>` | layout sets, method table dependents, runtime type records, allocation forms, modules |
+| `faultsites_header`, `fault_checkpoints`, `position_codes`, `side_tables_codes` | headers of the compressed metadata sections |
 | `sub_...` | the image has no name; the comment still says what it is |
 
 Characters that cannot be in an identifier become `_`. The comment has the original text.
@@ -587,26 +592,35 @@ A separate load of Claude Code 2.1.358 for Linux x86-64 in IDA 9.6 took 24.7 s a
 
 ### Limits
 
-- Literal recovery follows direct control flow from each JavaScript function entry and tracks immediate arguments within a basic block. It can miss indirect branches, unrecognized helper variants and values computed at runtime. It skips wide references, unknown layouts and ambiguous assignments. The summary counts unresolved candidates only where a pattern was recognized.
-- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header or 8 per position-independent record).
-- Side tables, stack maps, fault sites, layouts and types are not decoded.
+- Literal recovery follows direct control flow from each JavaScript function entry and tracks immediate arguments within a basic block. It can miss indirect branches, unrecognized helper variants and values computed at runtime. It handles both narrow and wide runtime reference tables; some ambiguous assignments remain only warnings. The summary counts unresolved candidates only where a pattern was recognized.
+- Property-name StringIDs and immediate character comparisons are separate from these literal uses. To look up an identifier, index `StringHeaders` by its ID (24 bytes per fixed-address header or 8 per format-9 record).
+- Side tables, stack maps and fault sites are parsed for their headers, bounds and element tables; the compressed per-site streams are not expanded into IDA data items. Runtime types and object tables are summarized row by row, not as full structs with every field typed.
 - WebAssembly code only gets a segment.
-- Rebasing the database does not adjust the absolute addresses in string headers.
+- Rebasing the database adjusts string-header pointers and metadata references; absolute addresses in tables that the loader did not type are unchanged.
+- Format 7 and format 10 are not accepted yet. Format 9 is supported, including reordered string headers and position-independent records.
 
 ## Implementation notes
 
 ```
 src/aot_image.hpp, .cpp    parser; knows nothing of IDA
 src/aot_tables.inc         names of enumerators, generated
-src/loader.cpp             maps the image and creates IDA items
-src/literals.cpp           recognizes literal uses and creates IDA references
+src/loader.cpp             maps the image and hands it to database.cpp
+src/database.cpp           creates segments, functions, entry points and IDA data
+src/analysis.cpp           orchestrates tables, stub recognition and code analysis
+src/references.cpp         classifies operands and finds literal/table uses
+src/annotations.cpp        builds comments, names and references for IDA
+src/section_notes.cpp      decodes and annotates header, strings and metadata tables
+src/shared_code.cpp, types.cpp, functions.cpp, modules.cpp, objects.cpp
+src/fault_sites.cpp, side_table_reader.cpp, source_positions.cpp
+                           parsers of the compressed runtime metadata
+src/literals.cpp           original literal pass (kept for reference; not built)
 tools/aot_dump.cpp         prints what the parser finds
-tools/gen_tables.py        generates aot_tables.inc
+tools/gen_tables.py        generates aot_tables.inc and ABI tables
 ```
 
 **The input is not trusted.** Every read goes through a bounds check that throws, and nothing is allocated on the word of a count that was not compared with the size of its section. An error in the header fails the load. An error in one table becomes a warning, and the rest of the image still loads.
 
-**Format versions.** 6 to 8 are accepted and anything else is refused with a message, since guessing would give plausible nonsense.
+**Format versions.** 6, 8 and 9 are accepted (format 9 uses reordered StringHeaders and can store position-independent records); anything else is refused with a message, since guessing would give plausible nonsense.
 
 **Names of enumerators can be wrong even if the version is right**, because enumerators move whenever somebody adds a stub family. The loader therefore tests a set of names against the image: each stub key must have a family, form, count and frame that exist, and no bit of `entriesUsed` may be set behind the last known entry. If no set fits, stubs and the runtime table stay without names and the output window says so. All else still works.
 
@@ -633,7 +647,7 @@ The generator reads the enumerators from the `.def` files and headers. Its heade
 
 1. Compare `image/AOTImageFormat.h`, `image/AOTImageText.h`, `image/AOTPrefixCode.h`, `object/AOTProgramTables.h`, `object/AOTFunctionData.h`, `runtime/AOTModuleData.h`, `runtime/AOTRegExpRecord.h` and `stubs/AOTStubKey.h` with the last supported version.
 2. Check that the tables in `enum Table` of `aot_image.cpp` still have the same numbers.
-3. Generate names for the new version, raise `last_supported_version`, and look at `aot_dump --items` before you open IDA. A wrong layout shows quickly: starts that do not ascend, or strings that are not text.
+3. Generate names for the new version, raise `last_supported_version`, and look at `aot_dump --items` before you open IDA. A wrong layout shows quickly: starts that do not ascend, or strings that are not text. Format 9 already has version-aware header and string-record handling.
 
 ## What was verified, and what was not
 

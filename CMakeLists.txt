@@ -30,16 +30,81 @@ else()
     set(warnings -Wall -Wextra)
 endif()
 
-add_library(aot_image STATIC src/aot_image.cpp src/aot_image.hpp src/aot_tables.inc)
+add_library(aot_image STATIC
+    src/analysis.cpp
+    src/annotations.cpp
+    src/aot_image.cpp
+    src/argument_use.cpp
+    src/arm64.cpp
+    src/builtins.cpp
+    src/character_class.cpp
+    src/class_places.cpp
+    src/code_parts.cpp
+    src/code_walk.cpp
+    src/compared_texts.cpp
+    src/constants.cpp
+    src/control_flow.cpp
+    src/engine.cpp
+    src/engine_instance.cpp
+    src/fault_sites.cpp
+    src/find_image.cpp
+    src/function_names.cpp
+    src/function_texts.cpp
+    src/function_walk.cpp
+    src/functions.cpp
+    src/instance.cpp
+    src/method_table.cpp
+    src/modules.cpp
+    src/numbers.cpp
+    src/object_types.cpp
+    src/objects.cpp
+    src/operation_data.cpp
+    src/options.cpp
+    src/packed_numbers.cpp
+    src/parameters.cpp
+    src/prefix_code.cpp
+    src/pseudocode.cpp
+    src/reference_comments.cpp
+    src/reference_names.cpp
+    src/references.cpp
+    src/regexp_routines.cpp
+    src/regexp_uses.cpp
+    src/regexps.cpp
+    src/register_effects.cpp
+    src/register_use.cpp
+    src/runtime_maps.cpp
+    src/section_notes.cpp
+    src/shared_code.cpp
+    src/shared_reader.cpp
+    src/side_table_reader.cpp
+    src/side_tables.cpp
+    src/source_positions.cpp
+    src/source_text.cpp
+    src/stub_effects.cpp
+    src/stub_prototypes.cpp
+    src/stub_recognition.cpp
+    src/stub_tables.cpp
+    src/stub_trace.cpp
+    src/support.cpp
+    src/suspensions.cpp
+    src/types.cpp
+    src/x86.cpp
+)
 target_include_directories(aot_image PUBLIC src)
 target_compile_options(aot_image PRIVATE ${warnings})
+find_package(Threads REQUIRED)
+target_link_libraries(aot_image PUBLIC Threads::Threads)
 
 # Not ida_add_loader(): that writes into the IDA installation while building.
-add_library(bun_aot MODULE src/loader.cpp src/literals.cpp)
+add_library(bun_aot MODULE src/database.cpp src/database_types.cpp src/decompiler.cpp src/loader.cpp)
 target_link_libraries(bun_aot PRIVATE aot_image idasdk::loader)
 set_target_properties(bun_aot PROPERTIES PREFIX "" SUFFIX "${IDA_DLLEXT}")
 if(NOT MSVC)
     target_compile_options(bun_aot PRIVATE -Wno-deprecated-declarations)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Otherwise a missing source file only shows when IDA refuses the loader.
+    target_link_options(bun_aot PRIVATE -Wl,-z,defs)
 endif()
 
 add_executable(aot_dump tools/aot_dump.cpp)

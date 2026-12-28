@@ -1,290 +1,158 @@
 // IDA loader for the ahead-of-time compiled images of Bun; see aot_image.hpp for the format.
-#include "aot_image.hpp"
+#include <chrono> // before pro.h
+#include "analysis.hpp"
+#include "database.hpp"
+#include "find_image.hpp"
 
-#include <ida.hpp>
-#include <idp.hpp>
-#include <auto.hpp>
-#include <bytes.hpp>
-#include <diskio.hpp>
-#include <entry.hpp>
-#include <funcs.hpp>
 #include <kernwin.hpp>
 #include <loader.hpp>
-#include <name.hpp>
 #include <segment.hpp>
-#include <segregs.hpp>
-#include <ua.hpp>
 #include <typeinf.hpp>
 
 #include <algorithm>
-#include <expected>
-#include <format>
-#include <ranges>
+#include <exception>
+#include <optional>
 #include <string>
 #include <vector>
-
-// This file calls some functions that SDK 9.4 deprecates (add_segm_ex, add_func_ex). Their replacements are missing
-// from IDA 9.3, which would then refuse to load the plugin at all.
-
-namespace bunaot {
-void annotate_literals(const Image&);
-}
 
 namespace {
 
 using namespace bunaot;
 
 constexpr char format_name[] = "Bun AOT image (JavaScriptCore)";
-constexpr int name_flags = SN_NOCHECK | SN_NOWARN | SN_FORCE;
 
-std::vector<uint8_t> read_bytes(linput_t* li, size_t size)
+std::vector<uint8_t> read_bytes(linput_t* li, uint64_t offset, uint64_t size)
 {
     std::vector<uint8_t> bytes(size);
-    qlseek(li, 0);
+    qlseek(li, static_cast<qoff64_t>(offset));
     ssize_t count = qlread(li, bytes.data(), bytes.size());
     bytes.resize(count > 0 ? static_cast<size_t>(count) : 0);
     return bytes;
 }
 
-std::expected<Header, std::string> read_header(linput_t* li)
+struct Place {
+    EmbeddedImage image;
+    Header header;
+};
+
+std::expected<Place, std::string> find_place(linput_t* li)
 {
-    uint64_t size = static_cast<uint64_t>(qlsize(li));
-    return Image::read_header(read_bytes(li, std::min<uint64_t>(size, Header::max_size)), size);
+    uint64_t file_size = static_cast<uint64_t>(qlsize(li));
+    auto read = [&](uint64_t offset, void* buffer, size_t size) {
+        const qoff64_t place = static_cast<qoff64_t>(offset);
+        return offset <= file_size && size <= file_size - offset && qlseek(li, place) == place
+            && qlread(li, buffer, size) == static_cast<ssize_t>(size);
+    };
+    std::optional<EmbeddedImage> image = find_image(read, file_size);
+    if (!image)
+        return std::unexpected(std::string());
+    uint64_t available = std::min(image->size, file_size - image->offset);
+    std::vector<uint8_t> bytes = read_bytes(li, image->offset, std::min<uint64_t>(available, Header::max_size));
+    auto header = Image::read_header(bytes, available);
+    if (!header)
+        return std::unexpected(header.error());
+    return Place { *image, *header };
+}
+
+Options read_options(std::vector<std::string>& unknown)
+{
+    const char* text = get_plugin_options("bun_aot");
+    return Options::parse(text ? text : "", unknown);
+}
+
+uint64_t choose_base(const Options& options, const Header& header, const EmbeddedImage& image)
+{
+    if (options.base)
+        return *options.base;
+    for (uint64_t address : { header.address, image.address }) {
+        if (address)
+            return address;
+    }
+    // An image can be loaded anywhere if it was linked at 0. There, IDA and its decompiler would take each small number for
+    // an address in the header.
+    return 0x100000000;
 }
 
 int idaapi accept_file(qstring* fileformatname, qstring* processor, linput_t* li, const char*)
 {
-    static constexpr std::string_view magic = "BUNAOT01";
-    char start[magic.size()];
-    qlseek(li, 0);
-    if (qlread(li, start, sizeof(start)) != sizeof(start) || std::string_view(start, sizeof(start)) != magic)
+    auto place = find_place(li);
+    if (!place) {
+        if (!place.error().empty())
+            msg("%s: %s\n", format_name, place.error().c_str());
         return 0;
-    auto header = read_header(li);
-    if (!header) {
-        msg("%s: %s\n", format_name, header.error().c_str());
-        return 0;
+    }
+    // Loaders of the user directory stand in front of those of IDA, whatever they return. If this one always offered an
+    // executable, then it would be the choice of batch mode and the preselected one in the dialog, instead of the loader
+    // that shows all of the executable. So it needs a word from the user.
+    bool is_executable = place->image.container != "image" && place->image.container != "program";
+    std::vector<std::string> unknown;
+    if (is_executable && !read_options(unknown).executable) {
+        if (batch) {
+            msg("This executable contains a Bun AOT image. To load only that, start IDA with -Obun_aot:executable\n");
+            return 0;
+        }
+        // In a dialog the user can pick this loader for the executable without the batch option.
+        *fileformatname = format_name;
+        *processor = place->header.architecture == Architecture::ARM64 ? "arm" : "metapc";
+        return 1;
     }
     *fileformatname = format_name;
-    *processor = header->architecture == Architecture::ARM64 ? "arm" : "metapc";
+    *processor = place->header.architecture == Architecture::ARM64 ? "arm" : "metapc";
     return 1 | ACCEPT_FIRST;
 }
-
-class Loader {
-public:
-    Loader(linput_t* li, const Image& image)
-        : m_input(li)
-        , m_image(image)
-        , m_base(static_cast<ea_t>(image.header().address))
-        , m_code(m_base + static_cast<ea_t>(image.header().code_offset))
-    {
-    }
-
-    void load()
-    {
-        create_segments();
-        create_types();
-        create_functions();
-        create_names();
-        create_strings();
-        annotate_literals(m_image);
-        create_entry_points();
-        describe_image();
-    }
-
-private:
-    void create_segments()
-    {
-        for (const Region& region : m_image.regions()) {
-            segment_t segment;
-            segment.start_ea = m_base + region.start;
-            segment.end_ea = m_base + region.end;
-            segment.sel = setup_selector(0);
-            segment.bitness = 2;
-            segment.align = saRelByte;
-            segment.comb = scPub;
-            segment.type = region.is_code ? SEG_CODE : SEG_DATA;
-            segment.perm = region.is_code ? SEGPERM_READ | SEGPERM_EXEC : SEGPERM_READ;
-            // The image says where its functions are, and there is nothing to find in the metadata.
-            constexpr int flags = ADDSEG_NOAA | ADDSEG_NOTRUNC;
-            if (!add_segm_ex(&segment, region.name.c_str(), region.is_code ? "CODE" : "CONST", flags))
-                loader_failure("Cannot create segment %s", region.name.c_str());
-            if (!file2base(m_input, static_cast<qoff64_t>(region.start), segment.start_ea, segment.end_ea, FILEREG_PATCHABLE))
-                loader_failure("Cannot read segment %s", region.name.c_str());
-        }
-    }
-
-    void create_functions()
-    {
-        // From the back: a stub can run into the next one, which must be a function by then to not become part of it.
-        // Everything else has an end, and IDA is far slower if it gets hundreds of thousands of functions in this order.
-        for (const CodeItem& item : m_image.items() | std::views::reverse) {
-            if (item.kind == ItemKind::Stub)
-                create_function(item);
-        }
-        for (const CodeItem& item : m_image.items()) {
-            if (item.kind != ItemKind::Stub)
-                create_function(item);
-        }
-        if (m_failed_functions)
-            msg("%zu of %zu functions could not be created\n", m_failed_functions, m_image.items().size());
-    }
-
-    void create_function(const CodeItem& item)
-    {
-        if (++m_done_functions % 16384 == 0) {
-            replace_wait_box("Creating functions: %zu of %zu", m_done_functions, m_image.items().size());
-            if (user_cancelled())
-                loader_failure("Cancelled");
-        }
-        func_t function(m_code + item.code_start, item.code_end ? m_code + item.code_end : BADADDR);
-        if (item.noreturn)
-            function.flags |= FUNC_NORET;
-        if (!item.name.empty())
-            set_name(function.start_ea, item.name.c_str(), name_flags);
-        // IDA refuses a function whose first instruction does not exist yet. The analysis creates the others.
-        if (!create_insn(function.start_ea) || !add_func_ex(&function)) {
-            ++m_failed_functions;
-            return;
-        }
-        if (std::string description = m_image.describe(item); !description.empty())
-            set_func_cmt(&function, description.c_str(), false);
-    }
-
-    void create_types()
-    {
-        const Header& header = m_image.header();
-        std::string sections;
-        for (std::string_view name : section_names)
-            sections += std::format("  AOTRange {};\n", name);
-        std::string text = std::format(R"(
-struct AOTRange {{ unsigned int offset; unsigned int size; }};
-struct AOTStringHeader {{
-  unsigned int refCount; unsigned int length; const void *characters; unsigned int hashAndFlags; unsigned int unused;
-}};
-struct AOTSections {{
-{}}};
-struct AOTImageHeader {{
-  char magic[8];
-  unsigned __int64 stamp;
-  unsigned char identity[16];
-  unsigned __int64 size;
-  unsigned __int64 codeOffset;
-  unsigned __int64 codeSize;
-  unsigned __int64 address;
-  unsigned __int64 executableSize;
-  unsigned int formatVersion;
-  unsigned int sizeOfCodeOfStart;
-  unsigned char options[16];
-  double sizeClassProgression;
-  unsigned int markedBlockCageShift;
-  unsigned int reserved;
-  AOTSections sections;
-  unsigned int functionCount;
-  unsigned int maxRegExpOutputSize;
-  unsigned int functionsEnd;
-  unsigned int codeGranuleShift;
-  unsigned int sharedCodeSize;
-  AOTRange webAssemblyCode;
-  AOTRange ffiCode;
-  unsigned int regExpCodeOffset;
-  AOTRange constants;
-  unsigned int flags;
-  unsigned int entriesUsed[{}];
-  unsigned int singleReturnSites[20];
-  unsigned int numberOfStubsFoundByKey;
-  unsigned int lastShape;
-  unsigned int endOfClosureNumbers;
-  unsigned int endOfIdentifiers;
-  unsigned int endOfStringHeaders;
-  unsigned int numberOfStringWords;
-  unsigned int numberOfCodedTexts;
-  unsigned int numberOfPlacedConstants;
-}};
-)", sections, header.entries_used_words);
-
-        // Compiled code keeps a pointer to the instance in a register; the table of native functions is its first field.
-        if (auto entries = m_image.runtime_entries(); !entries.empty()) {
-            text += "struct AOTRuntimeTable {\n";
-            for (std::string_view entry : entries)
-                text += std::format("  void *{};\n", entry);
-            text += "};\nstruct AOTInstance { AOTRuntimeTable *runtime; };\n";
-        }
-        if (int errors = parse_decls(get_idati(), text.c_str(), msg, HTI_DCL | HTI_PAKDEF))
-            msg("%d errors in the types of the image\n", errors);
-        apply_cdecl(get_idati(), m_base, "AOTImageHeader aot_header;");
-        set_name(m_base, "aot_header", name_flags);
-    }
-
-    void create_names()
-    {
-        for (const ProgramTable& table : m_image.program_tables()) {
-            ea_t ea = m_base + table.offset;
-            set_name(ea, std::format("pt_{}", table.name).c_str(), name_flags);
-            set_cmt(ea, std::format("{} elements", table.count).c_str(), false);
-        }
-    }
-
-    void create_strings()
-    {
-        constexpr uint32_t shortest = 4;
-        for (const TextRange& text : m_image.texts()) {
-            if (text.size >= shortest)
-                create_strlit(m_base + text.offset, text.size, text.is_16bit ? STRTYPE_C_16 : STRTYPE_C);
-        }
-    }
-
-    void create_entry_points()
-    {
-        for (const EntryPoint& entry : m_image.entry_points()) {
-            ea_t ea = m_code + entry.code_start;
-            add_entry(ea, ea, get_name(ea).c_str(), true);
-        }
-    }
-
-    void describe_image()
-    {
-        const Header& header = m_image.header();
-        std::string identity;
-        for (uint8_t byte : header.identity)
-            identity += std::format("{:02x}", byte);
-        add_pgm_cmt("Bun AOT image, format %u, identity %s", header.format_version, identity.c_str());
-        add_pgm_cmt("Metadata at 0x%llX, code at 0x%llX", static_cast<unsigned long long>(m_base), static_cast<unsigned long long>(m_code));
-        size_t functions = 0;
-        size_t named = 0;
-        for (const CodeItem& item : m_image.items()) {
-            functions += item.kind == ItemKind::Function;
-            named += item.kind == ItemKind::Function && !item.name.empty();
-        }
-        msg("%s: format %u, code at 0x%llX, %zu JavaScript functions, of which %zu have a name\n", format_name,
-            header.format_version, static_cast<unsigned long long>(m_code), functions, named);
-        for (const std::string& warning : m_image.warnings())
-            msg("%s: %s\n", format_name, warning.c_str());
-    }
-
-    linput_t* m_input;
-    const Image& m_image;
-    ea_t m_base;
-    ea_t m_code;
-    size_t m_done_functions { 0 };
-    size_t m_failed_functions { 0 };
-};
 
 void idaapi load_file(linput_t* li, ushort, const char*)
 {
     // loader_failure() does not return and does not run destructors either, so nothing here must rely on them.
-    auto header = read_header(li);
-    if (!header)
-        loader_failure("%s", header.error().c_str());
+    auto place = find_place(li);
+    if (!place)
+        loader_failure("%s", place.error().c_str());
+    const Header& header = place->header;
+    std::vector<std::string> unknown;
+    const Options options = read_options(unknown);
+    for (const std::string& word : unknown)
+        msg("%s: option %s means nothing\n", format_name, word.c_str());
 
-    set_processor_type(header->architecture == Architecture::ARM64 ? "arm" : "metapc", SETPROC_LOADER);
+    set_processor_type(header.architecture == Architecture::ARM64 ? "arm" : "metapc", SETPROC_LOADER);
     inf_set_app_bitness(64);
     set_compiler_id(COMP_GNU);
-    set_imagebase(static_cast<ea_t>(header->address));
+    const uint64_t base = choose_base(options, header, place->image);
+    if (base > BADADDR - header.size)
+        loader_failure("The image does not fit behind %llX", static_cast<unsigned long long>(base));
+    set_imagebase(static_cast<ea_t>(base));
 
-    auto image = Image::create(read_bytes(li, header->code_offset), static_cast<uint64_t>(qlsize(li)));
+    auto image = Image::create(read_bytes(li, place->image.offset, header.size));
     if (!image)
         loader_failure("%s", image.error().c_str());
-    Loader(li, *image).load();
+    const auto start = std::chrono::steady_clock::now();
+    std::optional<Analysis> analysis;
+    try {
+        analysis.emplace(*image, [](std::string_view step) {
+            replace_wait_box("%s", std::string(step).c_str());
+            if (user_cancelled())
+                loader_failure("Cancelled");
+        }, options.topics, options.handlers);
+    } catch (const std::exception& error) {
+        loader_failure("Cannot analyze the image: %s", error.what());
+    }
+    msg("Analyzing the image: %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    write_database(li, place->image.offset, static_cast<ea_t>(base), *image, *analysis, options);
+}
+
+// Called when segments have moved. For the whole program, `from` is BADADDR and `to` the distance; the segments have
+// their new addresses by then, but the image base of the database is still the old one.
+int idaapi move_segm(ea_t from, ea_t to, asize_t, const char*)
+{
+    // Rebase calls this once per segment, with its old and new addresses, after the bytes have moved. Only the header
+    // segment starts with the magic, so patching there happens once.
+    if (from != BADADDR && move_addresses(to, static_cast<adiff_t>(to - from)))
+        return 1;
+    // Rebase with MSF_FIXONCE (whole program): `from` is BADADDR and `to` the distance.
+    for (int index = 0; from == BADADDR && index < get_segm_qty(); ++index) {
+        if (move_addresses(getnseg(index)->start_ea, static_cast<adiff_t>(to)))
+            break;
+    }
+    return 1;
 }
 
 } // namespace
@@ -298,6 +166,6 @@ loader_t LDSC = {
     accept_file,
     load_file,
     nullptr,
-    nullptr,
+    move_segm,
     nullptr,
 };

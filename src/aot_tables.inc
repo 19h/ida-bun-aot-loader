@@ -6557,4 +6557,6 @@ inline constexpr std::string_view program_tables_v8[] = {
 inline constexpr EngineTables engine_tables[] = {
     {6, families_v6, forms_v6, entries_v6, program_tables_v6},
     {8, families_v8, forms_v8, entries_v8, program_tables_v8},
+    // Format 9 keeps the tables of format 8.
+    {9, families_v8, forms_v8, entries_v8, program_tables_v8},
 };

@@ -1,17 +1,13 @@
 #include "aot_image.hpp"
 
+#include "engine.hpp"
+
 #include <algorithm>
 #include <bit>
-#include <cstring>
-#include <format>
 #include <limits>
-#include <stdexcept>
-#include <type_traits>
 #include <utility>
 
 namespace bunaot {
-
-#include "aot_tables.inc"
 
 static_assert(std::endian::native == std::endian::little, "images are read in place");
 
@@ -27,11 +23,11 @@ namespace {
 constexpr uint64_t image_magic = 0x3130544f414e5542; // "BUNAOT01"
 constexpr uint32_t program_tables_magic = 0x44505943;
 constexpr uint32_t first_supported_version = 6;
-constexpr uint32_t last_supported_version = 8;
+constexpr uint32_t last_supported_version = 9;
 
 // Offsets in ImageHeader. The engine promises to keep those in front of the options.
 constexpr size_t offset_of_sections = 112;
-constexpr size_t offset_of_entries_used = 388;
+constexpr size_t offset_of_entries_used = Header::offset_of_entries_used;
 constexpr size_t stub_frame_kinds = 20;
 constexpr size_t size_behind_entries_used = (stub_frame_kinds + 1 + 7) * sizeof(uint32_t);
 constexpr uint32_t max_entries_used_words = 4096 / 32;
@@ -39,102 +35,9 @@ constexpr uint32_t max_entries_used_words = 4096 / 32;
 constexpr uint64_t size_of_string_header = 24;
 constexpr uint64_t size_of_string_record = 8;
 constexpr uint64_t size_of_stub_address = 16;
-constexpr uint64_t size_of_regexp = 32;
-constexpr uint64_t size_of_module = 40;
-constexpr uint32_t absent_stub = 0xffffffff;
 
-// Offsets in ProgramTables.
-constexpr uint64_t offset_of_closure_functions = 56;
+// Of the ranges in ProgramTables.
 constexpr uint64_t offset_of_ranges = 68;
-constexpr unsigned program_table_count = 103;
-
-// Tables that are read here. Their numbers are the same in every supported version.
-enum Table : unsigned {
-    functionNames = 27,
-    functionNameGroups = 28,
-    functionRecordNumbers = 29,
-    functionRecords = 30,
-    unsharedFunctionRecords = 31,
-    sourceFunctions = 32,
-    closureFactNumbers = 34,
-    closureFacts = 35,
-    modules = 66,
-};
-
-struct FormatError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-template<typename... Arguments>
-[[noreturn]] void fail(std::format_string<Arguments...> format, Arguments&&... arguments)
-{
-    throw FormatError(std::format(format, std::forward<Arguments>(arguments)...));
-}
-
-template<typename T>
-T load_from(std::span<const uint8_t> bytes, uint64_t offset)
-{
-    static_assert(std::is_trivially_copyable_v<T>);
-    if (offset > bytes.size() || bytes.size() - offset < sizeof(T))
-        fail("read of {} bytes at 0x{:x} is outside the metadata", sizeof(T), offset);
-    T value;
-    std::memcpy(&value, bytes.data() + offset, sizeof(T));
-    return value;
-}
-
-constexpr uint64_t round_up(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
-
-void append_utf8(std::string& out, uint32_t code_point)
-{
-    if (code_point < 0x80)
-        out += static_cast<char>(code_point);
-    else if (code_point < 0x800) {
-        out += static_cast<char>(0xc0 | code_point >> 6);
-        out += static_cast<char>(0x80 | (code_point & 0x3f));
-    } else if (code_point < 0x10000) {
-        out += static_cast<char>(0xe0 | code_point >> 12);
-        out += static_cast<char>(0x80 | (code_point >> 6 & 0x3f));
-        out += static_cast<char>(0x80 | (code_point & 0x3f));
-    } else {
-        out += static_cast<char>(0xf0 | code_point >> 18);
-        out += static_cast<char>(0x80 | (code_point >> 12 & 0x3f));
-        out += static_cast<char>(0x80 | (code_point >> 6 & 0x3f));
-        out += static_cast<char>(0x80 | (code_point & 0x3f));
-    }
-}
-
-// Names of JavaScript functions are arbitrary text; keep what a disassembler takes as an identifier.
-std::string identifier_from(std::string_view prefix, std::string_view text)
-{
-    constexpr size_t longest = 160;
-    std::string result(prefix);
-    for (unsigned char c : text.substr(0, longest)) {
-        bool is_plain = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$';
-        result += is_plain ? static_cast<char>(c) : '_';
-    }
-    return result;
-}
-
-std::string printable(std::string_view text, size_t longest = 512)
-{
-    std::string result;
-    for (unsigned char c : text) {
-        if (result.size() >= longest) {
-            while (!result.empty() && (static_cast<unsigned char>(result.back()) & 0xc0) == 0x80)
-                result.pop_back();
-            if (!result.empty() && static_cast<unsigned char>(result.back()) >= 0xc0)
-                result.pop_back();
-            return result + "...";
-        }
-        if (c == '\n')
-            result += "\\n";
-        else if (c < 0x20 || c == 0x7f)
-            result += std::format("\\x{:02x}", c);
-        else
-            result += static_cast<char>(c);
-    }
-    return result;
-}
 
 // ---- image/AOTPrefixCode.h -------------------------------------------------
 
@@ -222,6 +125,7 @@ constexpr unsigned other_byte_code = 28 + text_punctuation.size();
 constexpr unsigned prefix_length_code = other_byte_code + 1;
 constexpr unsigned text_code_count = prefix_length_code + 1;
 constexpr unsigned texts_in_group = 8;
+constexpr size_t longest_in_front = 1 << 16;
 
 constexpr auto code_by_previous_byte = [] {
     std::array<uint8_t, 256> codes {};
@@ -250,105 +154,9 @@ struct StringWord {
     bool is_placed() const { return bits >> 31 && has_listed_hash(); }
 };
 
-// ---- stubs/AOTStubKey.h ----------------------------------------------------
-
-struct StubKey {
-    uint64_t bits;
-
-    constexpr unsigned field(unsigned shift, unsigned width) const { return static_cast<unsigned>(bits >> shift & ((1ull << width) - 1)); }
-    unsigned immediate() const { return static_cast<uint32_t>(bits); }
-    bool has_immediate() const { return field(32, 1); }
-    unsigned operand_register_plus_one() const { return field(33, 6); }
-    unsigned caller_frame() const { return field(39, 3); }
-    unsigned count() const { return field(42, 6); }
-    unsigned form() const { return field(48, 7); }
-    unsigned family_plus_one() const { return field(55, 9); }
-};
-
-constexpr std::array<std::string_view, 4> caller_frames { "", "Frameless", "StubFrame", "KeepsNoFPRs" };
-
-std::string register_name(Architecture architecture, unsigned index)
-{
-    static constexpr std::array<std::string_view, 16> x86_names {
-        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
-    };
-    if (architecture == Architecture::X86_64 && index < x86_names.size())
-        return std::string(x86_names[index]);
-    return std::format("x{}", index);
-}
-
-bool is_consistent(const EngineTables& tables, StubKey key)
-{
-    unsigned family_number = key.family_plus_one() - 1;
-    if (family_number >= tables.families.size())
-        return false;
-    const StubFamily& family = tables.families[family_number];
-    if (key.has_immediate()) {
-        if (!(family.flags & StubFamily::takes_immediate))
-            return false;
-        if (family.flags & StubFamily::immediate_is_operation && key.immediate() / 8 >= tables.entries.size())
-            return false;
-    }
-    return key.form() < std::max<unsigned>(family.form_count, 1) && key.count() >= family.min_count
-        && key.count() <= family.max_count && key.caller_frame() < caller_frames.size();
-}
-
-std::string stub_name(const EngineTables& tables, Architecture architecture, StubKey key)
-{
-    const StubFamily& family = tables.families[key.family_plus_one() - 1];
-    std::string name = std::format("stub_{}", family.name);
-    if (family.form_count)
-        name += std::format("_{}", tables.forms[family.first_form + key.form()]);
-    if (family.flags & StubFamily::counted)
-        name += std::format("_n{}", key.count());
-    if (key.caller_frame())
-        name += std::format("_{}", caller_frames[key.caller_frame()]);
-    if (unsigned reg = key.operand_register_plus_one())
-        name += std::format("_{}", register_name(architecture, reg - 1));
-    if (key.has_immediate()) {
-        if (family.flags & StubFamily::immediate_is_operation)
-            name += std::format("__{}", tables.entries[key.immediate() / 8]);
-        else
-            name += std::format("_i{}", key.immediate());
-    }
-    return name;
-}
-
-// ---- object/AOTFunctionData.h ----------------------------------------------
-
-struct FunctionKind {
-    uint16_t bits;
-
-    bool is_async() const { return bits >> 4 & 1; }
-    bool is_generator() const { return bits >> 5 & 1; }
-    bool is_commonjs_module() const { return bits >> 7 & 1; }
-    bool is_in_runtime_module() const { return bits >> 8 & 1; }
-    unsigned accessor() const { return bits >> 9 & 3; }
-    bool is_constructor() const { return bits >> 11 & 1; }
-    unsigned callable() const { return bits >> 12 & 3; }
-    bool is_derived_constructor() const { return bits >> 14 & 1; }
-
-    std::string describe() const
-    {
-        std::string result;
-        auto add = [&](bool holds, std::string_view word) {
-            if (holds)
-                (result += result.empty() ? "" : " ") += word;
-        };
-        add(is_in_runtime_module(), "runtime");
-        add(is_async(), "async");
-        add(is_derived_constructor(), "derived");
-        add(accessor() == 1, "getter");
-        add(accessor() == 2, "setter");
-        add(is_generator(), "generator");
-        if (is_constructor())
-            add(true, "class constructor");
-        else if (is_commonjs_module())
-            add(true, "CommonJS module");
-        else if (!accessor())
-            add(true, callable() == 1 ? "arrow" : callable() == 2 ? "method" : "function");
-        return result;
-    }
+constexpr std::array<std::string_view, 15> well_known_symbols {
+    "asyncDispose", "asyncIterator", "dispose", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll",
+    "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables",
 };
 
 } // namespace
@@ -371,15 +179,21 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
         header.code_size = load_from<uint64_t>(bytes, 48);
         header.address = load_from<uint64_t>(bytes, 56);
         header.executable_size = load_from<uint64_t>(bytes, 64);
+        header.size_of_code_of_start = load_from<uint32_t>(bytes, 76);
         header.target_features = load_from<uint64_t>(bytes, 80);
-        header.omits_function_source = load_from<uint8_t>(bytes, 89);
+        header.validates = load_from<uint8_t>(bytes, 88) != 0;
+        header.omits_function_source = load_from<uint8_t>(bytes, 89) != 0;
         uint8_t architecture = load_from<uint8_t>(bytes, 90);
         if (architecture > static_cast<uint8_t>(Architecture::X86_64))
             fail("unknown architecture {}", architecture);
         header.architecture = static_cast<Architecture>(architecture);
         header.reference_width = load_from<uint8_t>(bytes, 91);
-        header.cage_shift = load_from<uint32_t>(bytes, 104);
-        header.position_independent = load_from<uint8_t>(bytes, 93);
+        header.admitted_code = load_from<uint8_t>(bytes, 92);
+        header.image_form = load_from<uint8_t>(bytes, 93);
+        header.verifies_fast_path_answers = load_from<uint8_t>(bytes, 94) != 0;
+        header.position_independent = header.format_version >= 10 || header.image_form != 0;
+        header.size_class_progression = load_from<double>(bytes, 96);
+        header.marked_block_cage_shift = load_from<uint32_t>(bytes, 104);
 
         if (header.size > available)
             fail("the image has {} bytes but the file only {}", header.size, available);
@@ -402,7 +216,9 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
         }
 
         header.function_count = load_from<uint32_t>(bytes, 336);
+        header.max_regexp_output_size = load_from<uint32_t>(bytes, 340);
         header.functions_end = load_from<uint32_t>(bytes, 344);
+        header.code_granule_shift = load_from<uint32_t>(bytes, 348);
         header.shared_code_size = load_from<uint32_t>(bytes, 352);
         header.wasm_code = load_from<Range>(bytes, 356);
         header.ffi_code = load_from<Range>(bytes, 364);
@@ -417,7 +233,7 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
 
         // `entriesUsed` has a bit for each entry of the engine's runtime table, so its length depends on the build.
         // The numbers behind it say how large some sections are, and only the right length makes them agree.
-        uint64_t header_string_size = header.position_independent ? size_of_string_record : size_of_string_header;
+        uint64_t header_string_size = header.string_records() ? size_of_string_record : size_of_string_header;
         for (uint32_t words = 1; words <= max_entries_used_words; ++words) {
             uint64_t end = offset_of_entries_used + words * sizeof(uint32_t) + size_behind_entries_used;
             if (round_up(end, 8) > header.section(Section::Functions).offset)
@@ -428,7 +244,6 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
                 && word(3) <= header.section(Section::Identifiers).size
                 && uint64_t { word(5) } * 4 <= header.section(Section::Strings).size
                 && uint64_t { word(7) } * 8 <= header.section(Section::StringConstants).size
-                && header.section(Section::StringConstants).size % 4 == 0
                 && word(0) * size_of_stub_address <= header.section(Section::StubAddresses).size) {
                 header.entries_used_words = words;
                 header.stubs_found_by_key = word(0);
@@ -451,8 +266,11 @@ std::expected<Header, std::string> Image::read_header(std::span<const uint8_t> b
 
 // ---- Access ----------------------------------------------------------------
 
-template<typename T>
-T Image::load(uint64_t offset) const { return load_from<T>(m_bytes, offset); }
+std::span<const uint8_t> Image::section(Section id) const
+{
+    const Range& range = m_header.section(id);
+    return bytes().subspan(range.offset, range.size);
+}
 
 uint32_t Image::number24(uint64_t offset) const
 {
@@ -483,42 +301,38 @@ void Image::attempt(std::string_view what, Step&& step)
     }
 }
 
-std::expected<Image, std::string> Image::create(std::vector<uint8_t> metadata, uint64_t available)
+std::expected<Image, std::string> Image::create(std::vector<uint8_t> bytes)
 {
-    auto header = read_header(metadata, available);
+    auto header = read_header(bytes, bytes.size());
     if (!header)
         return std::unexpected(header.error());
-    if (metadata.size() < header->code_offset)
-        return std::unexpected("the metadata is cut off");
 
     Image image;
     image.m_header = *header;
-    image.m_bytes = std::move(metadata);
-    image.attempt("function table", [&] { image.read_functions(); });
-    image.attempt("module table", [&] { image.read_modules(); });
-    image.attempt("function names", [&] { image.name_functions(); });
-    image.select_tables();
-    image.attempt("stubs", [&] { image.read_stubs(); });
-    image.attempt("regular expressions", [&] { image.read_regexps(); });
-    image.finish_items();
+    image.m_bytes = std::move(bytes);
+    image.m_bytes.resize(header->size);
+    image.attempt("program tables", [&] {
+        image.read_tables();
+        image.read_closures();
+    });
+    image.attempt("coded strings", [&] {
+        const std::span<const uint8_t> strings = image.section(Section::Strings);
+        image.m_coded_strings = { strings.subspan(size_t { header->string_words } * sizeof(uint32_t)), header->coded_texts };
+        if (const std::span<const uint8_t> inlined = image.section(Section::InlinedStrings); inlined.size() > sizeof(uint32_t))
+            image.m_inlined_strings = { inlined.subspan(sizeof(uint32_t)), load_from<uint32_t>(inlined, 0) };
+    });
+    image.attempt("function table", [&] { image.read_function_starts(); });
+    image.attempt("numbers of the functions", [&] { image.read_function_ids(); });
     return image;
 }
 
 // ---- Strings (image/AOTImageText.cpp) ----------------------------------------
 
-TextRange Image::text_range(uint64_t offset, uint64_t length, bool is_16bit) const
+std::string Image::text(uint64_t offset, uint64_t length, bool is_16bit) const
 {
-    uint64_t size = length * (is_16bit ? 2 : 1);
-    return { section_offset(Section::Text, offset, size), static_cast<uint32_t>(size), is_16bit };
-}
-
-std::string Image::decode(const Location& location) const
-{
-    if (!location.range)
-        return coded_text(location.code);
-    auto [start, size, is_16bit] = *location.range;
-    uint64_t length = is_16bit ? size / 2 : size;
     std::string result;
+    uint64_t start = section_offset(Section::Text, offset, length * (is_16bit ? 2 : 1));
+    length = std::min<uint64_t>(length, longest_text);
     if (!is_16bit) {
         for (uint8_t byte : std::span(m_bytes).subspan(start, length))
             append_utf8(result, byte);
@@ -539,49 +353,78 @@ std::string Image::decode(const Location& location) const
     return result;
 }
 
-std::string Image::coded_text(uint32_t number) const
+CodedTexts::CodedTexts(std::span<const uint8_t> codes, uint32_t count)
 {
-    if (number >= m_header.coded_texts)
-        fail("coded text {} of {}", number, m_header.coded_texts);
-    uint64_t start = uint64_t { m_header.string_words } * sizeof(uint32_t);
-    const Range& strings = m_header.section(Section::Strings);
-    std::span<const uint8_t> codes = std::span(m_bytes).subspan(section_offset(Section::Strings, start, 0), strings.size - start);
-
-    uint64_t index = prefix_code(codes, text_code_count).short_words;
-    uint64_t group_count = (uint64_t { m_header.coded_texts } + texts_in_group - 1) / texts_in_group;
-    uint64_t groups = index + group_count * sizeof(uint32_t);
-    PrefixCodeReader reader(codes, groups + load_from<uint32_t>(codes, index + number / texts_in_group * sizeof(uint32_t)));
-
-    std::string result;
-    for (uint32_t next = number - number % texts_in_group; next <= number; ++next) {
-        result.resize(next % texts_in_group ? std::min<size_t>(reader.read(prefix_code(codes, prefix_length_code)), result.size()) : 0);
-        uint8_t previous = result.empty() ? 0 : static_cast<uint8_t>(result.back());
-        for (;;) {
-            unsigned byte = reader.read(prefix_code(codes, code_by_previous_byte[previous]));
-            if (!byte || byte == end_of_stream)
-                break;
-            previous = static_cast<uint8_t>(byte);
-            result += static_cast<char>(byte);
-            if (result.size() > codes.size() * 8)
-                fail("coded text {} does not end", number);
+    const uint64_t index = count ? prefix_code(codes, text_code_count).short_words : 0;
+    const uint64_t words = index < codes.size() ? (codes.size() - index) / sizeof(uint32_t) : 0;
+    count = static_cast<uint32_t>(std::min<uint64_t>(count, words * texts_in_group));
+    const uint64_t groups = index + (uint64_t { count } + texts_in_group - 1) / texts_in_group * sizeof(uint32_t);
+    // Real texts are a few times longer than their codes; endless ones would take forever.
+    const size_t most_characters = longest_in_front + codes.size() * 16;
+    m_ends.reserve(count);
+    m_is_missing.reserve(count);
+    size_t characters = 0;
+    for (uint32_t first = 0; first < count; first += texts_in_group) {
+        const uint32_t end = std::min(first + texts_in_group, count);
+        try {
+            if (characters > most_characters)
+                fail("too many characters");
+            PrefixCodeReader reader(codes, groups + load_from<uint32_t>(codes, index + first / texts_in_group * sizeof(uint32_t)));
+            std::string text;
+            for (uint32_t number = first; number < end; ++number) {
+                text.resize(number > first ? std::min<size_t>(reader.read(prefix_code(codes, prefix_length_code)), text.size()) : 0);
+                bool is_whole = true;
+                uint8_t previous = text.empty() ? 0 : static_cast<uint8_t>(text.back());
+                for (;;) {
+                    unsigned byte = reader.read(prefix_code(codes, code_by_previous_byte[previous]));
+                    if (!byte || byte == end_of_stream)
+                        break;
+                    if (is_whole = text.size() < longest_in_front; !is_whole)
+                        break;
+                    previous = static_cast<uint8_t>(byte);
+                    text += static_cast<char>(byte);
+                }
+                characters += text.size();
+                m_characters.append(text, 0, Image::longest_text);
+                m_ends.push_back(static_cast<uint32_t>(m_characters.size()));
+                m_is_missing.push_back(false);
+                if (!is_whole)
+                    fail("coded text {} is too long", number);
+            }
+        } catch (const FormatError&) {
+            characters += longest_in_front;
         }
+        m_ends.resize(end, static_cast<uint32_t>(m_characters.size()));
+        m_is_missing.resize(end, true);
     }
+}
+
+std::string CodedTexts::text(uint32_t number) const
+{
+    if (number >= count() || m_is_missing[number])
+        fail("cannot read coded text {} of {}", number, count());
+    const uint32_t start = number ? m_ends[number - 1] : 0;
+    std::string result = m_characters.substr(start, m_ends[number] - start);
+    // image/AOTStoredStrings.cpp: since 0 ends a text, a character 0 is an overlong sequence.
+    constexpr std::string_view encoded_zero = "\xc0\x80";
+    for (size_t at = 0; (at = result.find(encoded_zero, at)) != std::string::npos; ++at)
+        result.replace(at, encoded_zero.size(), 1, '\0');
     return result;
 }
 
-TextRange Image::long_string(uint64_t number, bool is_16bit) const
+std::string Image::long_string(uint64_t number, bool is_16bit) const
 {
     uint32_t place = section_word(Section::LongStrings, number);
     if (uint32_t length = place & 0xff)
-        return text_range(place >> 8, length, is_16bit);
-    return text_range(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
+        return text(place >> 8, length, is_16bit);
+    return text(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
 }
 
-TextRange Image::string_of_header(uint32_t number) const
+std::string Image::string_of_header(uint32_t number) const
 {
     if (number >= m_header.end_of_string_headers)
         fail("string header {} of {}", number, m_header.end_of_string_headers);
-    if (m_header.position_independent) {
+    if (m_header.string_records()) {
         uint64_t record = section_offset(Section::StringHeaders, number * size_of_string_record, size_of_string_record);
         uint32_t place = load<uint32_t>(record);
         uint32_t flags = load<uint32_t>(record + 4);
@@ -589,103 +432,207 @@ TextRange Image::string_of_header(uint32_t number) const
             return {};
         bool is_16bit = flags >> 24 & 1;
         if (uint32_t length = place & 0xff)
-            return text_range(place >> 8, length, is_16bit);
+            return text(place >> 8, length, is_16bit);
         return long_string(place >> 8, is_16bit);
     }
-    // A WTF::StringImpl: refCount, length, characters, hashAndFlags.
+    // A WTF::StringImpl: format 8 has refCount, length, characters, hashAndFlags; format 9 has
+    // hashAndFlags, refCount, characters, length.
     uint64_t header = section_offset(Section::StringHeaders, number * size_of_string_header, size_of_string_header);
-    uint32_t length = load<uint32_t>(header + 4);
+    const bool reordered = m_header.reordered_string_headers();
+    uint32_t length = load<uint32_t>(header + (reordered ? 16 : 4));
     if (!length)
         return {};
     uint64_t characters = load<uint64_t>(header + 8) - (m_header.address + m_header.section(Section::Text).offset);
-    return text_range(characters, length, !(load<uint32_t>(header + 16) & 4));
-}
-
-Image::Location Image::locate_word(uint32_t bits) const
-{
-    StringWord word { bits };
-    if (!bits)
-        fail("missing string word");
-    if (!word.has_no_header())
-        return { "header", string_of_header(word.number()) };
-    if (word.is_placed()) {
-        if (word.number() >= m_header.placed_constants)
-            fail("placed string {} of {}", word.number(), m_header.placed_constants);
-        uint32_t place = section_word(Section::StringConstants, word.number());
-        return { "placed", text_range(place >> 7, place & 127, word.is_16bit()) };
-    }
-    if (word.is_coded())
-        return { "coded", std::nullopt, word.number() };
-    return { "long", long_string(word.number(), word.is_16bit()) };
+    return text(characters, length, !(load<uint32_t>(header + (reordered ? 0 : 16)) & 4));
 }
 
 std::optional<std::string> Image::string(uint32_t id) const
 {
-    if (id < m_header.end_of_identifiers)
-        return id ? std::optional(decode({ "header", string_of_header(id) })) : std::nullopt;
-    id -= m_header.end_of_identifiers;
-    if (id >= m_header.string_words)
-        return coded_text(id - m_header.string_words);
-    uint32_t bits = section_word(Section::Strings, id);
-    return bits ? std::optional(decode(locate_word(bits))) : std::nullopt;
-}
-
-uint32_t Image::constant_count() const
-{
-    return m_header.section(Section::StringConstants).size / 4 - m_header.placed_constants;
-}
-
-Image::Location Image::locate_constant(uint32_t index) const
-{
-    if (index >= constant_count())
-        fail("string constant {} of {}", index, constant_count());
-    uint32_t bits = section_word(Section::StringConstants, index);
-    if (index >= m_header.placed_constants)
-        return locate_word(bits);
-    // ImageStringWord::ofPlacedConstant has no is16Bit flag.
-    if ((bits & 127) < 2)
-        fail("invalid placed string length {}", bits & 127);
-    return { "placed", text_range(bits >> 7, bits & 127, false) };
-}
-
-std::expected<StringConstant, std::string> Image::string_constant(uint32_t index) const
-{
-    try {
-        Location location = locate_constant(index);
-        uint64_t offset = section_offset(Section::StringConstants, uint64_t { index } * 4, 4);
-        return StringConstant { decode(location), location.storage, offset, location.range };
-    } catch (const FormatError& error) {
-        return std::unexpected(error.what());
+    if (id < m_header.end_of_identifiers) {
+        if (!id)
+            return std::nullopt;
+        std::string result = string_of_header(id);
+        // The header of a symbol or private name is empty.
+        return result.empty() ? text_of_other_key(id).value_or("") : result;
     }
+    id -= m_header.end_of_identifiers;
+    if (id < m_header.string_words)
+        return string_of_word(section_word(Section::Strings, id));
+    return m_coded_strings.text(id - m_header.string_words);
+}
+
+std::optional<std::string> Image::string_of_word(uint32_t bits) const
+{
+    StringWord word { bits };
+    if (!word.bits)
+        return std::nullopt;
+    if (!word.has_no_header())
+        return string_of_header(word.number());
+    if (word.is_placed()) {
+        uint32_t place = section_word(Section::StringConstants, word.number());
+        return text(place >> 7, place & 127, word.is_16bit());
+    }
+    if (word.is_coded())
+        return m_coded_strings.text(word.number());
+    return long_string(word.number(), word.is_16bit());
+}
+
+// ---- Property keys (image/AOTImageText.h, PropertyKeyKind) --------------------
+
+KeyKind Image::key_kind(uint32_t id) const
+{
+    if (id >= m_header.end_of_identifiers)
+        return KeyKind::Text;
+    unsigned kind = load<uint8_t>(section_offset(Section::Identifiers, id, 1)) & 7;
+    return kind > static_cast<unsigned>(KeyKind::RegisteredSymbol) ? KeyKind::Text : static_cast<KeyKind>(kind);
+}
+
+// Rows of {number, StringID + 1} behind the kinds, ascending, for the keys that are not plain text.
+std::optional<std::string> Image::text_of_other_key(uint32_t id) const
+{
+    uint64_t start = round_up(m_header.end_of_identifiers, 4);
+    uint32_t size = m_header.section(Section::Identifiers).size;
+    uint64_t first = 0;
+    uint64_t last = size > start ? (size - start) / 8 : 0;
+    while (first < last) {
+        uint64_t middle = first + (last - first) / 2;
+        uint32_t number = section_word(Section::Identifiers, start / 4 + middle * 2);
+        if (number == id) {
+            uint32_t text = section_word(Section::Identifiers, start / 4 + middle * 2 + 1) - 1;
+            // A name of its own would lead back here.
+            return text < m_header.end_of_identifiers ? string_of_header(text) : string(text);
+        }
+        if (number < id)
+            first = middle + 1;
+        else
+            last = middle;
+    }
+    return std::nullopt;
+}
+
+std::string Image::key(uint32_t id) const
+{
+    if (!id || id >= m_header.end_of_identifiers)
+        fail("property key {} of {}", id, m_header.end_of_identifiers);
+    switch (key_kind(id)) {
+    case KeyKind::Text:
+        return string_of_header(id);
+    case KeyKind::EnginePrivateName:
+        return "@@" + text_of_other_key(id).value_or("?");
+    case KeyKind::ModulePrivateName:
+        return "@" + text_of_other_key(id).value_or("?");
+    case KeyKind::PrivateName:
+        return text_of_other_key(id).value_or("#?");
+    case KeyKind::WellKnownSymbol: {
+        unsigned number = load<uint8_t>(section_offset(Section::Identifiers, id, 1)) >> 3;
+        return std::format("Symbol.{}", number < well_known_symbols.size() ? well_known_symbols[number] : "?");
+    }
+    case KeyKind::CreatedSymbol:
+        return std::format("Symbol({})", text_of_other_key(id).value_or(""));
+    case KeyKind::RegisteredSymbol:
+        return std::format("Symbol.for({})", quoted(text_of_other_key(id).value_or("")));
+    }
+    return {};
+}
+
+std::string Image::access(uint32_t id) const
+{
+    std::string text = key(id);
+    switch (key_kind(id)) {
+    case KeyKind::Text:
+        return is_identifier(text) ? "." + text : std::format("[{}]", quoted(text));
+    case KeyKind::WellKnownSymbol:
+    case KeyKind::CreatedSymbol:
+    case KeyKind::RegisteredSymbol:
+        return std::format("[{}]", printable(text));
+    default:
+        return "." + printable(text);
+    }
+}
+
+bool is_identifier(std::string_view text)
+{
+    if (text.empty() || (text[0] >= '0' && text[0] <= '9'))
+        return false;
+    return std::ranges::all_of(text, [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$' || c >= 0x80;
+    });
 }
 
 // ---- Program tables (object/AOTProgramTables.h) ------------------------------
 
-Range Image::program_table(unsigned index) const
+void Image::read_tables()
 {
-    uint64_t tables = section_offset(Section::ProgramTables, 0, offset_of_ranges + program_table_count * sizeof(Range));
-    if (load<uint32_t>(tables) != program_tables_magic)
-        fail("the program tables have no magic");
-    return load<Range>(tables + offset_of_ranges + index * sizeof(Range));
+    const EngineTables* names = nullptr;
+    for (const EngineTables& known : engine_tables()) {
+        // Nobody has seen an image of version 7. It would be between the two that are known, and nearer to the newer one.
+        if (known.format_version == m_header.format_version || (!names && known.format_version > m_header.format_version))
+            names = &known;
+    }
+    if (!names)
+        fail("no names for format version {}", m_header.format_version);
+    uint64_t start = section_offset(Section::ProgramTables, 0, offset_of_ranges + names->program_tables.size() * sizeof(Range));
+    if (load<uint32_t>(start) != program_tables_magic)
+        fail("they have no magic");
+    std::vector<Table> tables;
+    for (size_t index = 0; index < names->program_tables.size(); ++index) {
+        Range range = load<Range>(start + offset_of_ranges + index * sizeof(Range)); // whose size counts elements
+        uint64_t offset = start + range.offset;
+        if (range.size && offset >= m_header.size)
+            fail("table {} is at 0x{:x}", names->program_tables[index], offset);
+        // Each element has a byte at least. A count that lies must not make others go through billions of them.
+        const uint32_t count = range.size ? static_cast<uint32_t>(std::min<uint64_t>(range.size, m_header.size - offset)) : 0;
+        tables.push_back({ offset, count, names->program_tables[index] });
+    }
+    m_tables = std::move(tables);
 }
 
-uint64_t Image::table_element(unsigned table, uint64_t index, size_t size) const
+void Image::read_closures()
 {
-    Range range = program_table(table); // whose size counts elements
-    if (index >= range.size)
-        fail("element {} of program table {}, which has {}", index, table, range.size);
-    return section_offset(Section::ProgramTables, range.offset + index * size, size);
+    const Table records = table("functionRecordNumbers");
+    const uint32_t first = program_word(56);
+    const uint32_t end = program_word(60);
+    if (records.count)
+        element(records, records.count - 1, 1);
+    if (first > end || end > records.count)
+        fail("closures from {} to {} of {} functions", first, end, records.count);
+    m_closures = { first, end };
+    m_sources = table("sourceFunctions");
+}
+
+Table Image::table(std::string_view name) const
+{
+    auto found = std::ranges::find(m_tables, name, &Table::name);
+    return found != m_tables.end() ? *found : Table { 0, 0, name };
+}
+
+uint64_t Image::element(const Table& table, uint64_t index, size_t size) const
+{
+    if (index >= table.count)
+        fail("element {} of program table {}, which has {}", index, table.name, table.count);
+    uint64_t offset = table.offset + index * size;
+    if (offset > m_bytes.size() || size > m_bytes.size() - offset)
+        fail("element {} of program table {} is outside the image", index, table.name);
+    return offset;
+}
+
+uint32_t Image::program_word(uint64_t offset) const
+{
+    return load<uint32_t>(section_offset(Section::ProgramTables, offset, sizeof(uint32_t)));
 }
 
 uint32_t Image::source_of(uint32_t function) const
 {
-    uint32_t first_closure = load<uint32_t>(section_offset(Section::ProgramTables, offset_of_closure_functions, 4));
-    if (function < first_closure || !program_table(sourceFunctions).size)
+    if (!m_closures)
+        fail("the numbers of the closures are not known");
+    const uint32_t first_closure = m_closures->first;
+    if (function < first_closure || !m_sources.count)
         return function;
 
-    // AscendingNumberTable: 32 numbers to a group, listed or as the gaps between ones in a bit set.
+    // AscendingNumberTable: 32 numbers to a group, listed or as the gaps between ones in a bit set of limited length.
     constexpr uint32_t is_listed = 1u << 31;
-    auto word = [&](uint64_t index) { return load<uint32_t>(table_element(sourceFunctions, index, 4)); };
+    constexpr uint32_t longest_span = 512;
+    auto word = [&](uint64_t index) { return load<uint32_t>(element(m_sources, index, 4)); };
     uint32_t index = function - first_closure;
     uint32_t entry = index % 32;
     uint32_t base = word(index / 32 * 2);
@@ -695,10 +642,13 @@ uint32_t Image::source_of(uint32_t function) const
     if (!entry)
         return base;
     uint64_t at = place / 32;
+    const uint64_t last = at + longest_span / 32 + 1;
     uint32_t bits = word(at) & ~0u << place % 32;
     uint32_t ones_left = entry;
     while (static_cast<uint32_t>(std::popcount(bits)) < ones_left) {
         ones_left -= std::popcount(bits);
+        if (at == last)
+            fail("the source of function {} is not where it should be", function);
         bits = word(++at);
     }
     while (--ones_left)
@@ -706,54 +656,66 @@ uint32_t Image::source_of(uint32_t function) const
     return base + static_cast<uint32_t>(at * 32 + std::countr_zero(bits) - place) - (entry - 1);
 }
 
-std::optional<uint32_t> Image::name_of(uint32_t function) const
+FunctionRecord Image::record_of(uint32_t function) const
 {
-    uint32_t source = source_of(function);
-    uint32_t named = load<uint32_t>(table_element(functionNameGroups, source / 32 * 2, 4));
-    if (!(named >> source % 32 & 1))
-        return std::nullopt;
-    uint32_t first = load<uint32_t>(table_element(functionNameGroups, source / 32 * 2 + 1, 4));
-    return number24(table_element(functionNames, uint64_t { first } + std::popcount(named & ((1u << source % 32) - 1)), 3));
-}
-
-uint16_t Image::kind_of(uint32_t function) const
-{
-    uint32_t first_closure = load<uint32_t>(section_offset(Section::ProgramTables, offset_of_closure_functions, 4));
-    if (function >= first_closure && function - first_closure < program_table(closureFactNumbers).size) {
-        uint16_t number = load<uint16_t>(table_element(closureFactNumbers, function - first_closure, 2));
-        return load<uint16_t>(table_element(closureFacts, number, 4));
-    }
-    uint8_t number = load<uint8_t>(table_element(functionRecordNumbers, function, 1));
+    const Table numbers = table("functionRecordNumbers");
+    uint8_t number = load<uint8_t>(element(numbers, function, 1));
     if (number != 0xff)
-        return load<uint16_t>(table_element(functionRecords, number, 4));
+        return load<FunctionRecord>(element(table("functionRecords"), number, 4));
+    const Table unshared = table("unsharedFunctionRecords");
     uint32_t first = 0;
-    uint32_t last = program_table(unsharedFunctionRecords).size;
+    uint32_t last = unshared.count;
     while (first < last) {
         uint32_t middle = first + (last - first) / 2;
-        if (load<uint32_t>(table_element(unsharedFunctionRecords, middle, 8)) < function)
+        if (load<uint32_t>(element(unshared, middle, 8)) < function)
             first = middle + 1;
         else
             last = middle;
     }
-    uint64_t record = table_element(unsharedFunctionRecords, first, 8);
+    uint64_t record = element(unshared, first, 8);
     if (load<uint32_t>(record) != function)
         fail("function {} has no record", function);
-    return load<uint16_t>(record + 4);
+    return load<FunctionRecord>(record + 4);
 }
 
-std::optional<unsigned> Image::length_of(uint32_t function) const
+std::optional<uint32_t> Image::stated_name_of(uint32_t function) const
 {
-    uint32_t first_closure = load<uint32_t>(section_offset(Section::ProgramTables, offset_of_closure_functions, 4));
-    if (function < first_closure || function - first_closure >= program_table(closureFactNumbers).size)
+    const uint32_t source = source_of(function);
+    const Table groups = table("functionNameGroups");
+    if (!groups.count)
         return std::nullopt;
-    uint16_t number = load<uint16_t>(table_element(closureFactNumbers, function - first_closure, 2));
-    uint8_t length = load<uint8_t>(table_element(closureFacts, number, 4) + 2);
-    return length == 0xff ? std::nullopt : std::optional<unsigned>(length);
+    uint32_t named = load<uint32_t>(element(groups, source / 32 * 2, 4));
+    if (!(named >> source % 32 & 1))
+        return std::nullopt;
+    uint32_t first = load<uint32_t>(element(groups, source / 32 * 2 + 1, 4));
+    return number24(element(table("functionNames"), uint64_t { first } + std::popcount(named & ((1u << source % 32) - 1)), 3));
+}
+
+std::string FunctionKind::describe() const
+{
+    std::string result;
+    auto add = [&](bool holds, std::string_view word) {
+        if (holds)
+            (result += result.empty() ? "" : " ") += word;
+    };
+    add(is_in_runtime_module(), "runtime");
+    add(is_async(), "async");
+    add(is_derived_constructor(), "derived");
+    add(is_getter(), "getter");
+    add(is_setter(), "setter");
+    add(is_generator(), "generator");
+    if (is_constructor())
+        add(true, "class constructor");
+    else if (is_commonjs_module())
+        add(true, "CommonJS module");
+    else if (!is_getter() && !is_setter())
+        add(true, is_arrow() ? "arrow" : is_method() ? "method" : "function");
+    return result;
 }
 
 // ---- Functions (image/AOTImageFormat.h) --------------------------------------
 
-void Image::read_functions()
+void Image::read_function_starts()
 {
     const uint32_t count = m_header.function_count;
     if (!count)
@@ -762,21 +724,29 @@ void Image::read_functions()
     // FunctionStarts: a base for 32 functions and 16 bits for each, or a list where 16 bits are too few.
     constexpr uint32_t is_wide = 1u << 31;
     uint64_t groups = (uint64_t { count } + 2) / 2;
-    std::vector<CodeItem> items;
+    std::vector<uint32_t> starts;
     // Each function has at least the 16 bits of its step: a count that lies about that must not allocate.
     section_offset(Section::FunctionStarts, 0, uint64_t { count } * sizeof(uint16_t));
-    items.reserve(count);
+    starts.reserve(size_t { count } + 1);
     for (uint32_t function = 0; function < count; ++function) {
         uint32_t start = section_word(Section::FunctionStarts, groups + function / 32);
         if (start & is_wide)
             start = section_word(Section::FunctionStarts, groups + (start & ~is_wide) + function % 32);
         else
             start += load<uint16_t>(section_offset(Section::FunctionStarts, function * sizeof(uint16_t), sizeof(uint16_t)));
-        if (start >= m_header.functions_end || (!items.empty() && start <= items.back().code_start))
+        if (start >= m_header.functions_end || (!starts.empty() && start <= starts.back()))
             fail("function {} starts at 0x{:x}", function, start);
-        items.push_back({ .code_start = start, .code_end = 0, .index = function, .kind = ItemKind::Function, .name = {} });
+        starts.push_back(start);
     }
-    m_items = std::move(items);
+    starts.push_back(m_header.functions_end);
+    m_function_starts = std::move(starts);
+}
+
+void Image::read_function_ids()
+{
+    const uint32_t count = m_header.function_count;
+    if (!count)
+        return;
 
     // ImageFunctions: the number of a function follows from the last listed one in front of it.
     uint32_t listed_places = section_word(Section::Functions, 0);
@@ -785,6 +755,8 @@ void Image::read_functions()
     uint64_t numbers = first_group + (uint64_t { count } + 31) / 32 * 3 + (has_whole_places ? 0 : listed_places);
     if (section_word(Section::Functions, 2) != count)
         fail("the function table is of {} functions, not {}", section_word(Section::Functions, 2), count);
+    // Each group of 32 has three words, so a count that lies cannot make this allocate much more than there is.
+    section_word(Section::Functions, first_group + uint64_t { count - 1 } / 32 * 3);
     std::vector<uint32_t> ids(count);
     for (uint32_t function = 0; function < count; ++function) {
         uint32_t entry = function % 32;
@@ -796,240 +768,6 @@ void Image::read_functions()
         ids[function] = number24(section_offset(Section::Functions, numbers * 4 + place * 3, 3)) + entry - (31 - std::countl_zero(listed));
     }
     m_function_ids = std::move(ids);
-}
-
-void Image::read_modules()
-{
-    constexpr uint32_t starts_in_compiled_code = 0xfffffe;
-    constexpr uint16_t is_entry_point = 1 << 6;
-    uint32_t count = program_table(modules).size;
-    // The last row only ends the lists of the one in front of it.
-    for (uint32_t index = 0; index + 1 < count; ++index) {
-        uint64_t row = table_element(modules, index, size_of_module);
-        uint32_t body = number24(row + 15);
-        uint32_t name = load<uint32_t>(row);
-        if (body >= starts_in_compiled_code || name == std::numeric_limits<uint32_t>::max())
-            continue;
-        // A module that is no longer found by its path has its number for a name.
-        std::string path = string(name).value_or(std::format("#{}", index));
-        // The table has the closure entry of the body. That is often not compiled, unlike the function it is an entry of.
-        m_module_of_source.try_emplace(source_of(body), std::move(path), body, !!(load<uint16_t>(row + 12) & is_entry_point));
-    }
-}
-
-void Image::name_functions()
-{
-    if (m_function_ids.empty())
-        return;
-    std::unordered_map<std::string, uint32_t> uses;
-    std::unordered_map<uint32_t, uint32_t> entry_of_body;
-    for (CodeItem& item : m_items) {
-        uint32_t id = m_function_ids[item.index];
-        if (auto found = m_module_of_source.find(source_of(id)); found != m_module_of_source.end()) {
-            const Module& module = found->second;
-            item.name = identifier_from("js_module_", module.name);
-            if (module.is_entry_point && (id == module.body || !entry_of_body.contains(module.body)))
-                entry_of_body[module.body] = item.index;
-        } else if (std::optional<uint32_t> name = name_of(id)) {
-            unsigned accessor = FunctionKind { kind_of(id) }.accessor();
-            item.name = identifier_from(accessor == 1 ? "js_get_" : accessor == 2 ? "js_set_" : "js_", string(*name).value_or(""));
-        }
-        if (!item.name.empty())
-            ++uses[item.name];
-    }
-    // Names repeat a lot, and a function has several bodies. Its number tells them apart in the same way each time.
-    for (CodeItem& item : m_items) {
-        if (auto used = uses.find(item.name); used != uses.end() && used->second > 1)
-            item.name += std::format("__f{}", m_function_ids[item.index]);
-    }
-    // In the order of the module table, whose first rows are what the program was built from.
-    std::vector<std::pair<uint32_t, uint32_t>> entries(entry_of_body.begin(), entry_of_body.end());
-    std::ranges::sort(entries);
-    for (auto [body, index] : entries)
-        m_entry_points.push_back({ m_items[index].code_start, m_module_of_source.at(source_of(body)).name });
-}
-
-// ---- Stubs -------------------------------------------------------------------
-
-void Image::select_tables()
-{
-    const Range& stubs = m_header.section(Section::StubAddresses);
-    auto fits = [&](const EngineTables& tables) {
-        if ((tables.entries.size() + 31) / 32 != m_header.entries_used_words)
-            return false;
-        for (uint32_t entry = static_cast<uint32_t>(tables.entries.size()); entry < m_header.entries_used_words * 32; ++entry) {
-            if (load<uint32_t>(offset_of_entries_used + entry / 32 * 4) >> entry % 32 & 1)
-                return false;
-        }
-        for (uint64_t offset = 0; offset + size_of_stub_address <= stubs.size; offset += size_of_stub_address) {
-            if (!is_consistent(tables, { load<uint64_t>(stubs.offset + offset) }))
-                return false;
-        }
-        return true;
-    };
-    for (bool same_version : { true, false }) {
-        for (const EngineTables& tables : engine_tables) {
-            if ((tables.format_version == m_header.format_version) == same_version && fits(tables)) {
-                m_tables = &tables;
-                return;
-            }
-        }
-    }
-    m_warnings.emplace_back("the stubs are of an engine that this loader has no names for; regenerate src/aot_tables.inc");
-}
-
-void Image::read_stubs()
-{
-    const Range& copies = m_header.section(Section::SharedCodeCopies);
-    for (uint32_t index = 0; index < copies.size / 4; ++index) {
-        uint32_t copy = section_word(Section::SharedCodeCopies, index);
-        if (uint64_t { copy } + m_header.shared_code_size > m_header.functions_end)
-            fail("copy {} of the stubs is at 0x{:x}", index, copy);
-        m_shared_copies.push_back(copy);
-    }
-
-    std::unordered_map<uint32_t, std::string> names;
-    const uint64_t count = m_header.section(Section::StubAddresses).size / size_of_stub_address;
-    for (uint32_t index = 0; index < count; ++index) {
-        uint64_t row = section_offset(Section::StubAddresses, index * size_of_stub_address, size_of_stub_address);
-        StubKey key { load<uint64_t>(row) };
-        uint32_t offset = load<uint32_t>(row + 8);
-        if (offset == absent_stub)
-            continue;
-        if (offset >= m_header.shared_code_size)
-            fail("stub {} is at 0x{:x}", index, offset);
-        std::string name = m_tables ? stub_name(*m_tables, m_header.architecture, key) : "";
-        if (auto [known, is_new] = names.try_emplace(offset, name); !is_new) {
-            std::string& aliases = m_stub_aliases[offset];
-            (aliases += aliases.empty() ? "" : ", ") += name;
-            continue;
-        }
-        bool noreturn = m_tables && m_tables->families[key.family_plus_one() - 1].flags & StubFamily::noreturn;
-        for (size_t copy = 0; copy < m_shared_copies.size(); ++copy) {
-            std::string name_in_copy = copy && !name.empty() ? std::format("{}__copy{}", name, copy) : name;
-            m_items.push_back({ m_shared_copies[copy] + offset, 0, index, ItemKind::Stub, noreturn, std::move(name_in_copy) });
-        }
-    }
-}
-
-// ---- Regular expressions (runtime/AOTRegExpRecord.h) -------------------------
-
-void Image::read_regexps()
-{
-    constexpr uint32_t no_regexp = std::numeric_limits<uint32_t>::max();
-    const uint32_t base = m_header.regexp_code_offset;
-    const uint64_t size = m_header.executable_size - base;
-    const uint64_t count = m_header.section(Section::RegExps).size / size_of_regexp;
-    if (!size || !count)
-        return;
-    m_items.push_back({ base, 0, no_regexp, ItemKind::RegExp, false, "re_shared" });
-    for (uint32_t index = 0; index < count; ++index) {
-        uint64_t row = section_offset(Section::RegExps, index * size_of_regexp, size_of_regexp);
-        uint8_t bits = load<uint8_t>(row + 30);
-        if (bits & 3) // only RegExpRecordForm::Code has code
-            continue;
-        uint32_t for_8bit = load<uint32_t>(row + 8);
-        uint32_t for_16bit = load<uint32_t>(row + 12);
-        bool has_8bit_alone = bits >> 5 & 1;
-        if (for_8bit >= size || for_16bit >= size)
-            fail("regular expression {} has code at 0x{:x} and 0x{:x}", index, for_8bit, for_16bit);
-        m_items.push_back({ base + for_8bit, 0, index, ItemKind::RegExp, false, std::format("re_{}", index) });
-        m_items.push_back({ base + for_16bit, 0, has_8bit_alone ? no_regexp : index, ItemKind::RegExp, false, has_8bit_alone ? "re_no_16bit_code" : std::format("re_{}_16bit", index) });
-    }
-}
-
-void Image::finish_items()
-{
-    if (m_header.ffi_code.size)
-        m_items.push_back({ m_header.ffi_code.offset, 0, 0, ItemKind::FFI, false, "ffi_invoke" });
-
-    // Several regular expressions can share code; the first is as good as any.
-    std::ranges::stable_sort(m_items, {}, &CodeItem::code_start);
-    auto repeated = std::ranges::unique(m_items, {}, &CodeItem::code_start);
-    m_items.erase(repeated.begin(), repeated.end());
-
-    std::vector<uint32_t> copies = m_shared_copies;
-    std::ranges::sort(copies);
-    for (size_t index = 0; index < m_items.size(); ++index) {
-        CodeItem& item = m_items[index];
-        uint64_t next = index + 1 < m_items.size() ? m_items[index + 1].code_start : std::numeric_limits<uint64_t>::max();
-        auto next_copy = std::ranges::upper_bound(copies, item.code_start);
-        uint64_t limit = next_copy == copies.end() ? std::numeric_limits<uint64_t>::max() : *next_copy;
-        switch (item.kind) {
-        case ItemKind::Function:
-            limit = std::min<uint64_t>(limit, m_header.functions_end);
-            break;
-        case ItemKind::RegExp:
-            limit = m_header.executable_size;
-            break;
-        case ItemKind::Stub:
-        case ItemKind::FFI:
-            // The image lists the stubs that are looked up by their key. Far more pieces of shared code lie between
-            // and behind them, which only compiled code calls, so the next stub in the list is not where one ends.
-            continue;
-        }
-        item.code_end = static_cast<uint32_t>(std::min(next, limit));
-    }
-}
-
-// ---- What a loader shows -----------------------------------------------------
-
-std::string Image::describe(const CodeItem& item) const
-{
-    try {
-        switch (item.kind) {
-        case ItemKind::Function: {
-            if (m_function_ids.empty())
-                return std::format("fn #{}", item.index);
-            uint32_t id = m_function_ids[item.index];
-            uint32_t source = source_of(id);
-            std::string result = std::format("fn #{} id {}", item.index, id);
-            if (source != id)
-                result += std::format(" of {}", source);
-            uint32_t first_closure = load<uint32_t>(section_offset(Section::ProgramTables, offset_of_closure_functions, 4));
-            uint32_t end_of_closures = load<uint32_t>(section_offset(Section::ProgramTables, offset_of_closure_functions + 4, 4));
-            result += id < first_closure ? ", body" : id < end_of_closures ? ", closure entry" : ", derived unit";
-            result += std::format(", {}", FunctionKind { kind_of(id) }.describe());
-            if (std::optional<unsigned> length = length_of(id))
-                result += std::format(", length {}", *length);
-            if (auto module = m_module_of_source.find(source); module != m_module_of_source.end())
-                result += std::format("\nmodule {}", printable(module->second.name));
-            else if (std::optional<uint32_t> name = name_of(id))
-                result += std::format("\n{}", printable(string(*name).value_or("")));
-            return result;
-        }
-        case ItemKind::Stub: {
-            uint64_t row = section_offset(Section::StubAddresses, item.index * size_of_stub_address, size_of_stub_address);
-            std::string result = std::format("stub key 0x{:016x}", load<uint64_t>(row));
-            if (load<uint32_t>(row + 12))
-                result += ", uses the calling convention of functions";
-            for (uint32_t copy : m_shared_copies) {
-                if (item.code_start < copy)
-                    continue;
-                if (auto aliases = m_stub_aliases.find(item.code_start - copy); aliases != m_stub_aliases.end() && !aliases->second.empty())
-                    return result + "\nalso " + aliases->second;
-            }
-            return result;
-        }
-        case ItemKind::RegExp: {
-            uint64_t row = item.index * size_of_regexp;
-            if (row >= m_header.section(Section::RegExps).size)
-                return {};
-            row = section_offset(Section::RegExps, row, size_of_regexp);
-            std::string result = std::format("/{}/", printable(string(load<uint32_t>(row)).value_or("")));
-            uint16_t flags = load<uint16_t>(row + 28);
-            for (unsigned flag = 0; flag < 8; ++flag) {
-                if (flags >> flag & 1)
-                    result += "dgimsuvy"[flag];
-            }
-            return result;
-        }
-        case ItemKind::FFI:
-            return "invokes a native function; the entries of callbacks follow";
-        }
-    } catch (const FormatError&) {
-    }
-    return {};
 }
 
 std::vector<Region> Image::regions() const
@@ -1058,10 +796,11 @@ std::vector<Region> Image::regions() const
         bool exists;
     };
     uint64_t end_of_constants = uint64_t { m_header.constants.offset } + m_header.constants.size;
-    bool stubs_lead = std::ranges::find(m_shared_copies, 0u) != m_shared_copies.end() && m_header.shared_code_size;
-    uint32_t first_function = m_header.shared_code_size;
-    if (auto item = std::ranges::find(m_items, ItemKind::Function, &CodeItem::kind); item != m_items.end())
-        first_function = item->code_start;
+    // Large code has copies of the stubs in between; normally there is one in front.
+    std::span<const uint8_t> copies = section(Section::SharedCodeCopies);
+    bool has_first_copy = copies.size() >= 4 && !load_from<uint32_t>(copies, 0);
+    bool stubs_lead = has_first_copy && m_header.shared_code_size;
+    uint32_t first_function = m_function_starts.empty() ? m_header.shared_code_size : m_function_starts.front();
     std::vector<Part> parts {
         { "stubs", 0, stubs_lead },
         { "functions", stubs_lead ? first_function : 0, m_header.functions_end > 0 },
@@ -1081,67 +820,278 @@ std::vector<Region> Image::regions() const
     return regions;
 }
 
-std::vector<ProgramTable> Image::program_tables() const
+uint32_t Image::constant_count() const
 {
-    std::vector<ProgramTable> result;
-    const EngineTables* tables = m_tables;
-    for (const EngineTables& known : engine_tables) {
-        if (!tables && known.format_version == m_header.format_version)
-            tables = &known;
-    }
-    if (!tables)
-        return result;
-    try {
-        for (unsigned index = 0; index < program_table_count; ++index) {
-            Range range = program_table(index);
-            // One table lies among the constants behind the code, so the image is the limit and not the section.
-            uint64_t offset = uint64_t { m_header.section(Section::ProgramTables).offset } + range.offset;
-            if (range.size && offset < m_header.size)
-                result.push_back({ offset, range.size, tables->program_tables[index] });
-        }
-    } catch (const FormatError&) {
-        result.clear();
+    return m_header.section(Section::StringConstants).size / 4 - m_header.placed_constants;
+}
+
+std::vector<uint32_t> Image::shared_copies() const
+{
+    const uint64_t count = m_header.section(Section::SharedCodeCopies).size / 4;
+    std::vector<uint32_t> result;
+    result.reserve(count);
+    for (uint64_t index = 0; index < count; ++index) {
+        const uint32_t copy = section_word(Section::SharedCodeCopies, index);
+        if (uint64_t { copy } + m_header.shared_code_size > m_header.functions_end)
+            fail("copy {} of the stubs is at 0x{:x}", index, copy);
+        result.push_back(copy);
     }
     return result;
 }
 
-std::vector<TextRange> Image::texts() const
+namespace {
+
+// The range in section Text that a string describes. `offset` is from its start.
+std::optional<TextRange> range_in_text(const Image& image, uint64_t offset, uint64_t length, bool is_16bit)
 {
-    std::vector<TextRange> ranges;
-    auto collect = [&](uint32_t count, auto locate) {
-        for (uint32_t i = 0; i < count; ++i) {
-            try {
-                if (auto range = locate(i); range && range->size)
-                    ranges.push_back(*range);
-            } catch (const FormatError&) {
-                // A damaged record must not hide the rest of the table.
-            }
-        }
-    };
-    collect(m_header.end_of_string_headers, [&](uint32_t i) -> std::optional<TextRange> {
-        return i ? std::optional(string_of_header(i)) : std::nullopt;
-    });
-    collect(m_header.string_words, [&](uint32_t i) -> std::optional<TextRange> {
-        StringWord word { section_word(Section::Strings, i) };
-        return word.has_no_header() ? locate_word(word.bits).range : std::nullopt;
-    });
-    collect(constant_count(), [&](uint32_t i) { return locate_constant(i).range; });
-    std::ranges::sort(ranges, [](const TextRange& a, const TextRange& b) {
-        return a.offset != b.offset ? a.offset < b.offset : a.size > b.size;
-    });
-    uint64_t end = 0;
-    std::erase_if(ranges, [&](const TextRange& range) {
-        if (range.offset < end)
-            return true;
-        end = range.offset + range.size;
-        return false;
-    });
-    return ranges;
+    const Range& section = image.header().section(Section::Text);
+    const uint64_t size = length * (is_16bit ? 2 : 1);
+    if (!size || offset >= section.size || size > section.size - offset)
+        return std::nullopt;
+    return TextRange { section.offset + offset, static_cast<uint32_t>(size), is_16bit };
 }
 
-std::span<const std::string_view> Image::runtime_entries() const
+} // namespace
+
+std::expected<StringConstant, std::string> Image::string_constant(uint32_t index) const
 {
-    return m_tables ? m_tables->entries : std::span<const std::string_view> {};
+    try {
+        if (index >= constant_count())
+            fail("string constant {} of {}", index, constant_count());
+        const uint64_t word_offset = section_offset(Section::StringConstants, uint64_t { index } * 4, 4);
+        const uint32_t bits = section_word(Section::StringConstants, index);
+        std::string value;
+        std::string_view storage;
+        std::optional<TextRange> range;
+
+        auto from_word = [&](uint32_t word_bits) {
+            StringWord word { word_bits };
+            if (!word.bits)
+                fail("missing string word");
+            storage = !word.has_no_header() ? "header" : word.is_placed() ? "placed" : word.is_coded() ? "coded" : "long";
+            if (!word.has_no_header()) {
+                const uint32_t number = word.number();
+                if (number >= m_header.end_of_string_headers)
+                    fail("string header {} of {}", number, m_header.end_of_string_headers);
+                if (m_header.string_records()) {
+                    const uint64_t record = section_offset(Section::StringHeaders, number * size_of_string_record, size_of_string_record);
+                    const uint32_t place = load<uint32_t>(record);
+                    const uint32_t flags = load<uint32_t>(record + 4);
+                    const bool is_16bit = flags >> 24 & 1;
+                    if (!flags) {
+                        value.clear();
+                    } else if (const uint32_t length = place & 0xff) {
+                        value = text(place >> 8, length, is_16bit);
+                        range = range_in_text(*this, place >> 8, length, is_16bit);
+                    } else {
+                        const uint32_t long_place = section_word(Section::LongStrings, place >> 8);
+                        if (const uint32_t length = long_place & 0xff) {
+                            value = text(long_place >> 8, length, is_16bit);
+                            range = range_in_text(*this, long_place >> 8, length, is_16bit);
+                        } else {
+                            const uint32_t offset = section_word(Section::LongStrings, uint64_t { place >> 8 } + 1);
+                            const uint32_t long_length = section_word(Section::LongStrings, uint64_t { place >> 8 } + 2);
+                            value = text(offset, long_length, is_16bit);
+                            range = range_in_text(*this, offset, long_length, is_16bit);
+                        }
+                    }
+                } else {
+                    const bool reordered = m_header.reordered_string_headers();
+                    const uint64_t header = section_offset(Section::StringHeaders, number * size_of_string_header, size_of_string_header);
+                    const uint32_t length = load<uint32_t>(header + (reordered ? 16 : 4));
+                    const uint64_t characters = load<uint64_t>(header + 8) - (m_header.address + m_header.section(Section::Text).offset);
+                    const bool is_16bit = !(load<uint32_t>(header + (reordered ? 0 : 16)) & 4);
+                    if (!length) {
+                        value.clear();
+                    } else {
+                        value = text(characters, length, is_16bit);
+                        range = range_in_text(*this, characters, length, is_16bit);
+                    }
+                }
+                return;
+            }
+            if (word.is_placed()) {
+                const uint32_t number = word.number();
+                if (number >= m_header.placed_constants)
+                    fail("placed string {} of {}", number, m_header.placed_constants);
+                const uint32_t place = section_word(Section::StringConstants, number);
+                const uint32_t length = place & 127;
+                value = text(place >> 7, length, word.is_16bit());
+                range = range_in_text(*this, place >> 7, length, word.is_16bit());
+                return;
+            }
+            if (word.is_coded()) {
+                value = coded_strings().text(word.number());
+                return;
+            }
+            const uint32_t place = section_word(Section::LongStrings, word.number());
+            if (const uint32_t length = place & 0xff) {
+                value = text(place >> 8, length, word.is_16bit());
+                range = range_in_text(*this, place >> 8, length, word.is_16bit());
+            } else {
+                const uint32_t offset = section_word(Section::LongStrings, uint64_t { word.number() } + 1);
+                const uint32_t long_length = section_word(Section::LongStrings, uint64_t { word.number() } + 2);
+                value = text(offset, long_length, word.is_16bit());
+                range = range_in_text(*this, offset, long_length, word.is_16bit());
+            }
+        };
+
+        if (index >= m_header.placed_constants) {
+            from_word(bits);
+        } else {
+            const uint32_t length = bits & 127;
+            if (length < 2)
+                fail("invalid placed string length {}", length);
+            storage = "placed";
+            value = text(bits >> 7, length, false);
+            range = range_in_text(*this, bits >> 7, length, false);
+        }
+        return StringConstant { std::move(value), storage, word_offset, range };
+    } catch (const FormatError& error) {
+        return std::unexpected(error.what());
+    }
+}
+
+std::expected<StringHeaderInfo, std::string> Image::string_header(uint32_t id) const
+{
+    try {
+        if (id >= m_header.end_of_string_headers)
+            fail("string header {} of {}", id, m_header.end_of_string_headers);
+        StringHeaderInfo result {};
+        if (m_header.string_records()) {
+            const uint64_t record = section_offset(Section::StringHeaders, uint64_t { id } * size_of_string_record, size_of_string_record);
+            const uint32_t place = load<uint32_t>(record);
+            result.flags = load<uint32_t>(record + 4);
+            result.is_16bit = result.flags >> 24 & 1;
+            result.is_atom = result.flags >> 25 & 1;
+            if (!result.flags)
+                return result;
+            if (const uint32_t length = place & 0xff) {
+                result.value = text(place >> 8, length, result.is_16bit);
+                result.range = range_in_text(*this, place >> 8, length, result.is_16bit);
+                return result;
+            }
+            const uint32_t long_place = section_word(Section::LongStrings, place >> 8);
+            if (const uint32_t length = long_place & 0xff) {
+                result.value = text(long_place >> 8, length, result.is_16bit);
+                result.range = range_in_text(*this, long_place >> 8, length, result.is_16bit);
+            } else {
+                const uint32_t offset = section_word(Section::LongStrings, uint64_t { place >> 8 } + 1);
+                const uint32_t long_length = section_word(Section::LongStrings, uint64_t { place >> 8 } + 2);
+                result.value = text(offset, long_length, result.is_16bit);
+                result.range = range_in_text(*this, offset, long_length, result.is_16bit);
+            }
+            return result;
+        }
+        const bool reordered = m_header.reordered_string_headers();
+        const uint64_t header = section_offset(Section::StringHeaders, uint64_t { id } * size_of_string_header, size_of_string_header);
+        result.flags = load<uint32_t>(header + (reordered ? 0 : 16));
+        result.is_16bit = !(result.flags & 4);
+        result.is_atom = result.flags & 0x10;
+        result.is_symbol = result.flags & 0x20;
+        const uint32_t length = load<uint32_t>(header + (reordered ? 16 : 4));
+        if (!length)
+            return result;
+        const uint64_t characters = load<uint64_t>(header + 8) - (m_header.address + m_header.section(Section::Text).offset);
+        result.value = text(characters, length, result.is_16bit);
+        result.range = range_in_text(*this, characters, length, result.is_16bit);
+        return result;
+    } catch (const FormatError& error) {
+        return std::unexpected(error.what());
+    }
+}
+
+std::vector<TextRange> Image::texts() const
+{
+    const Range& section = m_header.section(Section::Text);
+    std::vector<TextRange> ranges;
+    auto add = [&](uint64_t offset, uint64_t length, bool is_16bit) {
+        uint64_t size = length * (is_16bit ? 2 : 1);
+        if (size && offset < section.size && size <= section.size - offset)
+            ranges.push_back({ section.offset + offset, static_cast<uint32_t>(size), is_16bit });
+    };
+    auto add_long = [&](uint64_t number, bool is_16bit) {
+        uint32_t place = section_word(Section::LongStrings, number);
+        if (uint32_t length = place & 0xff)
+            add(place >> 8, length, is_16bit);
+        else
+            add(section_word(Section::LongStrings, number + 1), section_word(Section::LongStrings, number + 2), is_16bit);
+    };
+    try {
+        for (uint64_t number = 1; number < m_header.end_of_string_headers; ++number) {
+            if (m_header.string_records()) {
+                uint64_t record = section_offset(Section::StringHeaders, number * size_of_string_record, size_of_string_record);
+                uint32_t place = load<uint32_t>(record);
+                bool is_16bit = load<uint32_t>(record + 4) >> 24 & 1;
+                if (!load<uint32_t>(record + 4))
+                    continue;
+                if (place & 0xff)
+                    add(place >> 8, place & 0xff, is_16bit);
+                else
+                    add_long(place >> 8, is_16bit);
+                continue;
+            }
+            const bool reordered = m_header.reordered_string_headers();
+            uint64_t header = section_offset(Section::StringHeaders, number * size_of_string_header, size_of_string_header);
+            add(load<uint64_t>(header + 8) - (m_header.address + section.offset), load<uint32_t>(header + (reordered ? 16 : 4)),
+                !(load<uint32_t>(header + (reordered ? 0 : 16)) & 4));
+        }
+        for (uint32_t index = 0; index < m_header.string_words; ++index) {
+            StringWord word { section_word(Section::Strings, index) };
+            if (!word.bits || !word.has_no_header())
+                continue;
+            if (word.is_placed()) {
+                uint32_t place = section_word(Section::StringConstants, word.number());
+                add(place >> 7, place & 127, word.is_16bit());
+            } else if (!word.is_coded())
+                add_long(word.number(), word.is_16bit());
+        }
+    } catch (const FormatError&) {
+        // What was found so far is still right.
+    }
+    auto sort_without_overlaps = [](std::vector<TextRange>& texts) {
+        std::ranges::sort(texts, [](const TextRange& a, const TextRange& b) {
+            return a.offset != b.offset ? a.offset < b.offset : a.size > b.size;
+        });
+        uint64_t end = 0;
+        std::erase_if(texts, [&](const TextRange& text) {
+            if (text.offset < end)
+                return true;
+            end = text.offset + text.size;
+            return false;
+        });
+    };
+    sort_without_overlaps(ranges);
+
+    // Constants of the code that have no StringID: {length:7, place:25} each, then words like those of section Strings.
+    // They can be parts of the others, which have the older rights.
+    std::vector<TextRange> strings = std::exchange(ranges, {});
+    const uint64_t rows = m_header.section(Section::StringConstants).size / sizeof(uint32_t);
+    for (uint64_t row = 0; row < rows; ++row) {
+        const uint32_t word = section_word(Section::StringConstants, row);
+        if (row < m_header.placed_constants) {
+            add(word >> 7, word & 127, false);
+            continue;
+        }
+        StringWord string { word };
+        if (!string.bits || !string.has_no_header())
+            continue; // a header, which is in the list above
+        if (string.is_placed()) {
+            const uint32_t place = section_word(Section::StringConstants, string.number());
+            add(place >> 7, place & 127, string.is_16bit());
+        } else if (!string.is_coded()) {
+            add_long(string.number(), string.is_16bit());
+        }
+    }
+    sort_without_overlaps(ranges);
+    std::erase_if(ranges, [&](const TextRange& text) {
+        auto next = std::ranges::lower_bound(strings, text.offset, {}, &TextRange::offset);
+        return (next != strings.end() && next->offset < text.offset + text.size)
+            || (next != strings.begin() && std::prev(next)->offset + std::prev(next)->size > text.offset);
+    });
+    ranges.insert(ranges.end(), strings.begin(), strings.end());
+    std::ranges::sort(ranges, {}, &TextRange::offset);
+    return ranges;
 }
 
 } // namespace bunaot

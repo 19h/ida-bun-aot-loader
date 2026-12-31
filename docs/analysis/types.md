@@ -33,7 +33,7 @@ If the engine is unknown, the members have no names.
 
 | Type | Use |
 | --- | --- |
-| `JSValue` | [Boxed value](../specifications/bunaot/machine/README.md#boxed-values), with `JSNull`, `JSFalse`, `JSTrue`, `JSUndefined` |
+| `JSValue` | [Boxed value](../specifications/bunaot/machine/README.md#boxed-values), with `JSNull`, `JSFalse`, `JSTrue`, `JSUndefined`, and `JSInt_…` or `JSDouble_…` for the boxed numbers among the constants of the code, at most 4,096 |
 | `JSOptBool` | Optional boolean in one byte |
 | `JSCell` | Object header |
 | `JSType` | Type of a cell, the byte at offset 5 |
@@ -84,12 +84,17 @@ The number that a stub takes has an enum, so that the call reads as
 | `AOTKeyCellNumber` | Cell of a key | `key_` |
 | `AOTGlobalBindingNumber` | Global binding | `global_` |
 | `AOTBuiltinCellNumber` | Built-in cell | `builtin_` |
+| `AOTDirectFunctionOffset` | C function that is called directly | `native_` |
 | `AOTErrorKind`, `AOTRuntimeErrorKind` | Error | `error_`, `throw_` |
 | `AOTAllocationSite` | Allocation row | `site_` |
 | `AOTClassNumber`, `AOTClassRank` | Class | None, `rank_of_` |
 | `AOTFunctionNumber` | Function object | `closure_` |
 | `AOTModuleNumber` | Module | `module_` |
 | `AOTClassRequest` | Request | `request_` |
+
+The image has no names for the C functions. `native_console_log` is the one that all calls with this number use for the
+built-in `console.log`. If calls differ, the number stays a number. If two numbers belong to one built-in, the second name
+ends with the number, as in `native_console_log_5348`.
 
 ## Prototypes
 
@@ -98,6 +103,7 @@ The number that a stub takes has an enum, so that the call reads as
 | Entry for calls from any code | From its closure word: boxed arguments, `this_`, `callee`, `argc` |
 | Body | From the registers it reads. Doubles are `double` in `xmm` or `d` registers |
 | Stub | From its key, or from its code |
+| `stub_CallDirectFunction_WithHostFrame` | [Fixed](README.md#calls-of-native-functions), if its code uses these registers |
 | Regular expression | [Fixed](../specifications/bunaot/regexps.md#code) |
 | Handler | `frame` instead of arguments |
 

@@ -99,4 +99,4 @@ See [known limits](../analysis/README.md#known-limits).
 | `N types of functions cannot be parsed, such as …` | These functions have no prototype |
 | `N types of objects could not be created` | Members in instructions stay numbers |
 | `N numbers behind calls are NOP in the database now, …` | Expected on ARM64. See [inline numbers](../specifications/bunaot/machine/literals.md#number-behind-the-call) |
-| `There is no decompiler, or it is too old for names and comments from this loader` | No register names or comments in pseudocode. [Building](../getting-started/building.md#ida-93-and-later) explains the version limit |
+| `There is no decompiler, or it is too old for names and comments from this loader` | No register names, comments or types of arguments on the stack in pseudocode. [Building](../getting-started/building.md#ida-93-and-later) explains the version limit |

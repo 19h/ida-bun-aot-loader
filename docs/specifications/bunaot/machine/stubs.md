@@ -30,6 +30,7 @@ meaning of the immediate depends on the family.
 | `CreateConstant` | String constant or key cell |
 | `ClosureOfTable` | `FunctionID` |
 | `BuiltinCell` | Built-in cell |
+| `CallDirectFunction` | Offset into `builtinBindings.directFunctions` |
 
 ## Stub addresses
 
@@ -103,6 +104,24 @@ loader looks for the longest ascending sequence of matches and discards the rest
 list if the code of listed stubs contradicts it. Code shorter than eight instructions counts
 only in the right place of the order. The implementation is
 [`stub_recognition.cpp`](../../../../src/stub_recognition.cpp).
+
+## Direct calls
+
+`CallDirectFunction` calls the C function of a native binding, such as the one behind `console.log`. The caller puts the
+arguments in the registers for C, and the stub passes them on. The form decides what they are. For `WithHostFrame`:
+
+| C argument | x86-64 | ARM64 | Content |
+| ---: | --- | --- | --- |
+| 0 | `rdi` | `x0` | Global object |
+| 1 | `rsi` | `x1` | Address of the boxed arguments, on the stack of the caller |
+| 2 | `edx` | `w2` | Their number |
+| 3 | `rcx` | `x3` | `this` |
+| 4 | `r8` | `x4` | The function object |
+| — | `r10d` | `w9` | Offset of the function, if the key has no immediate |
+
+The order comes from x86-64 code of format 8. For ARM64 it is assumed. The loader uses it only if the code of the stub reads
+or passes on all five registers. For the forms `WithFrame`, `Leaf` and `LeafReturningNumber`, the arguments depend on the C
+function.
 
 ## Thunks
 

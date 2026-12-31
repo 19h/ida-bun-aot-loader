@@ -72,7 +72,7 @@ Analysis::Analysis(const Image& image, const std::function<void(std::string_view
     step("Reading tables of the runtime");
     const SideTables side_tables(image, modules, functions, builtins, shared);
     const RuntimeMaps runtime_maps(image, instance, functions, objects);
-    const Types c_types(image, engine_instance, instance, shared, numbers);
+    const Types c_types(image, engine_instance, instance, shared, numbers, constants);
 
     step("Describing functions");
     attempt("functions", [&] { functions.add_code(code, shared); });
@@ -129,6 +129,7 @@ Analysis::Analysis(const Image& image, const std::function<void(std::string_view
     step("Choosing comments for the pseudocode");
     std::erase_if(notes.comments, [&](const Comment& comment) { return !(topics >> static_cast<unsigned>(comment.topic) & 1); });
     attempt("comments of calls", [&] { pseudocode = comments_for_pseudocode(image, code, tails, exits, notes.comments, notes.lines); });
+    attempt("arguments on the stack", [&] { stack_arrays = arrays_for_pseudocode(code, tails, references.stack_arrays()); });
     step("Sorting");
     notes.finish();
 
@@ -141,6 +142,7 @@ Analysis::Analysis(const Image& image, const std::function<void(std::string_view
     std::ranges::move(prototypes.declarations, std::back_inserter(declarations));
     enums = c_types.enums();
     enums.push_back(Types::enum_of_shapes(objects));
+    enums.push_back(references.enum_of_native_functions()); // prototypes use it, so also without a function
     types = objects.types();
     warn(image.warnings());
     warn(engine_instance.warnings());

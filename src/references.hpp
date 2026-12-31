@@ -13,6 +13,7 @@
 #include "regexps.hpp"
 #include "shared_code.hpp"
 
+#include <map>
 #include <memory>
 #include <unordered_map>
 
@@ -32,6 +33,12 @@ public:
     void collect_names(Functions&, Modules&);
     // Then: comments, references and operands of all functions.
     void annotate(const Functions&, const Modules&, Annotations&) const;
+
+    // Names for the places of native functions in the table that code calls them through: native_console_log. The image has
+    // none, but the code that collect_names() goes through has the built-in function that is called at hand as well.
+    EnumType enum_of_native_functions() const;
+    // What collect_names() saw calls of native functions take their arguments from, in no order.
+    const std::vector<StackArray>& stack_arrays() const { return m_stack_arrays; }
 
     const std::vector<std::string>& warnings() const { return m_warnings; }
 
@@ -54,6 +61,8 @@ private:
     bool m_names_boxed_constants { false }; // where code compares with one
     std::unordered_map<uint32_t, uint32_t> m_owners; // module by offset in the statics; `none` if several write it
     std::unordered_map<uint32_t, std::string> m_bases; // "the builtin Map", by layout index; empty if code differs about it
+    std::map<uint32_t, std::string> m_native_functions; // console.log, by offset; empty if calls differ about it
+    std::vector<StackArray> m_stack_arrays;
     std::vector<std::string> m_warnings;
 };
 

@@ -16,15 +16,17 @@ make
 make install
 ```
 
-`make install` copies one file to the user directory of IDA:
+`make install` copies the loader and a [plugin for the decompiler](../analysis/README.md#the-plugin) to the user directory of IDA:
 
-| Host | File |
-| --- | --- |
-| Linux | `~/.idapro/loaders/bun_aot.so` |
-| macOS | `~/.idapro/loaders/bun_aot.dylib` |
-| Windows | `%APPDATA%\Hex-Rays\IDA Pro\loaders\bun_aot.dll` |
+| Host | Directory | Files |
+| --- | --- | --- |
+| Linux | `~/.idapro` | `loaders/bun_aot.so`, `plugins/bun_aot_hexrays.so` |
+| macOS | `~/.idapro` | `loaders/bun_aot.dylib`, `plugins/bun_aot_hexrays.dylib` |
+| Windows | `%APPDATA%\Hex-Rays\IDA Pro` | `loaders\bun_aot.dll`, `plugins\bun_aot_hexrays.dll` |
 
-Restart IDA afterwards. To remove the loader, delete the file.
+Restart IDA afterwards. To remove them, delete the files. The loader works without the plugin.
+
+A database keeps what the loader wrote when it was made. After an update, load the program again.
 
 ## Variables
 
@@ -51,6 +53,7 @@ and macOS are configured but [not verified](../verification.md#not-verified).
 | Target | Result |
 | --- | --- |
 | `bun_aot` | The loader |
+| `bun_aot_hexrays` | The plugin for the decompiler |
 | `aot_dump` | [Command-line tool](../reference/aot-dump.md) |
 | `aot_image` | Static library with the analysis, without IDA |
 | `test_constants` | [Unit tests](../../CONTRIBUTING.md#tests) |
@@ -61,5 +64,5 @@ The loader uses only functions that exist in 9.3 and in later versions, so one s
 A binary built with the 9.3 SDK also loads in later versions.
 
 The decompiler is stricter: it refuses a client that was built with a newer SDK. With such a build, IDA 9.3
-loads the image but has [no names and comments in pseudocode](../reference/messages.md#database). Build with the SDK of the
-oldest IDA that you use.
+loads the image but has [no names and comments in pseudocode](../reference/messages.md#database), and the plugin stays
+inactive. Build with the SDK of the oldest IDA that you use.

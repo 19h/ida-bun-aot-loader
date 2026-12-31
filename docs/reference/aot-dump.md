@@ -78,6 +78,7 @@ item function 4 0x4536a 0x45420 js_label__slow body for arguments of unexpected 
 | --- | --- |
 | `item` | Kind, number, start, end, name or `-`, comment with a vertical bar for each line break |
 | `prototype` | Start, C declaration with the name `f` |
+| `undeclared` | Start of a stub, registers that its code takes from the caller and its prototype does not have |
 | `folder` | Start, folder |
 | `noreturn` | Start |
 | `tail` | Start, end, function that the piece belongs to |
@@ -105,6 +106,7 @@ operand 0x3 1 member AOTInstance 0
 | `name` | Place, name |
 | `reference` | From, to, `call`, `jump` or `data` |
 | `data` | Place, type, count |
+| `stack_array` | Function, offset from the lowest place of its frame, count: arguments of a native function |
 | `operand` | Place, operand number, `member`, `constant` or `callee`, type, delta |
 | `type` | Name, size, comment. A line for each member follows, indented |
 | `enum` | Name, size. A line for each value follows, indented |

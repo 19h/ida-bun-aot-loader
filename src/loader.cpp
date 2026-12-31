@@ -3,6 +3,7 @@
 #include "analysis.hpp"
 #include "database.hpp"
 #include "find_image.hpp"
+#include "format_name.hpp"
 
 #include <kernwin.hpp>
 #include <loader.hpp>
@@ -18,8 +19,6 @@
 namespace {
 
 using namespace bunaot;
-
-constexpr char format_name[] = "Bun AOT image (JavaScriptCore)";
 
 std::vector<uint8_t> read_bytes(linput_t* li, uint64_t offset, uint64_t size)
 {

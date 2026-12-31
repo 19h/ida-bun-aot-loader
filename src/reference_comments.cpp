@@ -118,6 +118,7 @@ struct Sources {
     const Functions& functions;
     const Modules& modules;
     const std::unordered_map<uint32_t, uint32_t>& owners;
+    const std::map<uint32_t, std::string>& native_functions;
     const ShapeRanges& shapes;
     uint64_t wrong_spaces;
     bool names_boxed_constants;
@@ -287,6 +288,10 @@ public:
         for (const auto& [reg, parameter] : m_sources.shared.operands(entry)) {
             if (!can_describe(parameter.space))
                 continue;
+            if (parameter.space == Space::DirectFunction) {
+                add_native_function(step.at, parameter.constant ? parameter.constant : tracker.number_in(reg));
+                continue;
+            }
             // The name of a thunk has the operands that it sets itself, as far as they are letters and digits.
             if (parameter.constant) {
                 if (parameter.space == Space::RegExpFlags)
@@ -645,6 +650,15 @@ private:
             note_integer(memory.index);
         if (step.action == Action::Address && !memory.is_place)
             note_integer(memory.base);
+    }
+
+    void add_native_function(uint32_t at, std::optional<uint64_t> offset)
+    {
+        if (!offset || *offset > none)
+            return;
+        const auto known = m_sources.native_functions.find(static_cast<uint32_t>(*offset));
+        if (known != m_sources.native_functions.end())
+            comment(at, Topic::Call, known->second);
     }
 
     // A boxed value that is passed on, at the instruction that has it.
@@ -1008,7 +1022,7 @@ void References::annotate(const Functions& functions, const Modules& modules, An
     describe_bases(notes);
     const ShapeRanges shapes(m_objects, m_image.header().last_shape);
     Sources sources { m_image, m_instance, m_shared, m_numbers, m_objects, m_constants, *m_regexps, functions, modules,
-        m_owners, shapes, m_wrong_spaces, m_names_boxed_constants };
+        m_owners, m_native_functions, shapes, m_wrong_spaces, m_names_boxed_constants };
     sources.places_of_strings = read_places_of_strings(m_image, m_numbers, m_instance.string_cells);
     sources.single_characters = m_instance.field("singleCharacterStrings");
     sources.class_prototypes = m_instance.field("classPrototypes");

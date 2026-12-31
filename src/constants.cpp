@@ -830,7 +830,7 @@ void Constants::annotate_constants(Annotations& notes) const
         }
         case Kind::Value: {
             std::string text = describe(constant.start).value_or("");
-            type("qword", 8);
+            type("JSValue", 8); // the enum has a name for it
             name(constant, text.starts_with('-') ? "number_minus" : "number", text);
             break;
         }

@@ -1,5 +1,5 @@
-# make build     compile the loader into build/
-# make install   install it into $IDAHOMEDIR/loaders; IDAHOMEDIR defaults to the user directory of IDA
+# make build     compile the loader and its plugin into build/
+# make install   install them into loaders/ and plugins/ of $IDAHOMEDIR, by default the user directory of IDA
 # make clean     remove build/
 #
 # Needs IDASDK to be set to the directory of the IDA SDK.

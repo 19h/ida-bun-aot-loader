@@ -10,6 +10,9 @@ include an SDK header. The module `bun_aot` turns its result into a database. `a
 A change to the analysis can therefore be tested without IDA. Keep it that way: offsets in the library count from the start of
 the image or of the code, and only `src/database.cpp` adds the base.
 
+The plugin `bun_aot_hexrays` does not use the library. IDA unloads a loader when the database is made, so what the decompiler has
+to be told later needs a plugin. Put there only what no type or prototype can say: a database must be readable without it.
+
 ```text
 file ─ find_image ─ Image ─ Analysis ─┬─ database.cpp, decompiler.cpp   IDA
                                       └─ aot_dump.cpp                   text
@@ -28,6 +31,7 @@ file ─ find_image ─ Image ─ Analysis ─┬─ database.cpp, decompiler.cp
 | `types`, `object_types`, `parameters`, `function_texts`, `section_notes`, `pseudocode`, `code_parts` | What the user sees |
 | `analysis`, `annotations` | Order of the steps, and the result |
 | `loader`, `database`, `database_types`, `decompiler`, `options` | IDA |
+| `hexrays_plugin` | The plugin. `format_name` is how it recognizes a database of the loader |
 | `*.inc` | [Generated](docs/development/engine-tables.md) |
 
 `literals.cpp` is the first version of the literal analysis. It is not part of the build.
@@ -42,12 +46,15 @@ file ─ find_image ─ Image ─ Analysis ─┬─ database.cpp, decompiler.cp
 - **One binary for all versions of IDA.** `add_segm_ex` and `add_func_ex` are deprecated in later SDKs. Their
   replacements do not exist in 9.3.
 
-Three properties of IDA that explain the order in `database.cpp`:
+Five properties of IDA that explain the order in `database.cpp`:
 
 1. `add_func_ex` refuses an explicit end if no instruction exists at the start.
 2. A stub without a known end can run into the next function, so that one must exist first. A run of such stubs is created from
    the last to the first.
 3. Inserting a name or a function moves all later ones, so both are created in ascending order as far as possible.
+4. `create_insn` removes a function that starts right behind the instruction, with its name. So the first instructions of all
+   functions exist before any function, and the last ones of stubs that run into the next.
+5. Autoanalysis removes a function that only the instruction in front of it leads to, unless it has a reference.
 
 ## Tests
 
@@ -69,6 +76,7 @@ ctest --test-dir build --output-on-failure -j4
 | --- | --- |
 | `constants` | Parser, tables, options and constants, with synthetic images |
 | `texts`, `loop` | Function bounds, names, string constants and references in IDA, before and after autoanalysis |
+| `direct` | The same, and calls of native functions in the pseudocode with the plugin. Needs IDA 9.4 and a decompiler for that |
 | `formats` | The same example converted to formats 7 and 10 |
 
 The tests compile their programs with Bun, and use a temporary loader directory and database. Each has a limit of 240 seconds.

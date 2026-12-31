@@ -80,6 +80,7 @@ Other separate pieces are called [`__inner`](names.md#suffixes).
 | Access to a function object | The function | Data |
 | Call that can throw | Its exception handler | Data |
 | Jump through a cache slot | Each handler | Jump |
+| Last instruction of a stub that runs into the next one | The next stub | Jump |
 
 IDA finds direct calls itself. The loader adds only what needs the metadata.
 
@@ -93,7 +94,42 @@ comments to the pseudocode.
 - `cage` is the base of cell references. `*(_DWORD *)(x + 16)` with `8 * … + cage` is a reference to a
   cell.
 - [Boxed constants](../specifications/bunaot/machine/README.md#boxed-values) appear as members of the
-  enum `JSValue`, for example `JSNull`.
+  enum `JSValue`, for example `JSNull` or `JSInt_minus_200`.
+
+### Calls of native functions
+
+Compiled code calls the C function behind `console.log` and others with
+[one stub](../specifications/bunaot/machine/stubs.md#direct-calls). The arguments are an array on the stack. For
+`console.log(-200)` the pseudocode is:
+
+```c
+globalObject = ADJ(inst)->globalObject;
+arguments = JSInt_minus_200;
+v3 = builtin_console_log();
+v4 = stub_CallDirectFunction_WithHostFrame(v3, JSUndefined, &arguments, 1u, globalObject, native_console_log);
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `callee` | The function object, here from `builtin_console_log()` |
+| `thisValue` | `this` |
+| `arguments`, `argumentCount` | The boxed arguments. With two or more, `arguments` is an array |
+| `globalObject` | The global object |
+| `functionOffset` | The C function, as an [enum](types.md#numbers-as-enums) |
+
+### The plugin
+
+`bun_aot_hexrays` is installed with the loader. It tells the decompiler that the lower half of `cage` is
+[0](../specifications/bunaot/machine/README.md#cell-references), so that a constant reads as one:
+
+| Without the plugin | With it |
+| --- | --- |
+| `(unsigned int)cage + JSUndefined` | `JSUndefined` |
+| `(int)cage + 1` | `1u` |
+
+It is only active in databases of this loader, has no menu item, and does not change the database.
+
+### Before autoanalysis
 
 Before autoanalysis reaches a function, it can decompile to a `JUMPOUT`. To analyze only the one at
 the cursor, run in Python:
@@ -123,6 +159,15 @@ the metadata. Moving a single segment does not do that.
   marked as catch handlers. The names and comments are correct.
 - **Some rows have a misleading comment.** See
   [these tables](../specifications/bunaot/program-tables/objects.md#tables-with-a-misleading-comment).
+- **Some stubs read registers that their prototype does not have.** The decompiler can then drop what the caller puts
+  there. Most are handlers of cache slots and calls of unknown functions. [`aot_dump --items`](../reference/aot-dump.md#items)
+  lists them as `undeclared`, 245 of 1,186 stubs in a program of one line.
+- **Three forms of `CallDirectFunction` show only `functionOffset`.** For `WithFrame`, `Leaf` and `LeafReturningNumber`,
+  the other arguments depend on the C function.
+- **A double as an argument stays a number**, such as `0x4006000000000000LL` for 2.5. The bits alone do not prove that it is
+  a boxed value.
+- **Other plugins can hide `JSInt_…`.** One that evaluates constants itself, for example against obfuscation, leaves
+  `0xFFFE0000FFFFFF38LL`.
 - **Numbers that only exist at run time have no name.** Examples are the entries of caches and the
   contents of the statics.
 - **WebAssembly support is not tested** with an image that has a module.

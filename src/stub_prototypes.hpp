@@ -15,6 +15,7 @@ struct Argument {
     ValueType type;
     Space space;
     uint32_t detail; // see Numbers
+    std::string_view c_type {}; // instead of what `type` and `space` say
 };
 
 struct Signature {

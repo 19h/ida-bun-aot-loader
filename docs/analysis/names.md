@@ -83,13 +83,17 @@ need not be its name in the source.
 | `rt_ThrowNotIterable` | Calls a runtime operation, `operationAOTThrowNotIterable` in the engine |
 | `rt_…_by_jump`, `rt_…_keeping_registers` | How it is called |
 | `rt_common_…` | Code that such stubs share |
-| `builtin_console_log` | Loads a built-in object |
+| `builtin_console_log` | Returns a built-in object, here the function `console.log` |
+| `stub_CallDirectFunction_WithHostFrame` | [Calls a native function](README.md#calls-of-native-functions) |
 | `GetById_x`, `WriteBarrier_of_rbx` | Thunk with its constant or register |
 | `throw_…`, `new_…`, `global_…` | Thunk that throws, allocates or loads a global |
 | `via_…` | Stub without a known key, after the only operation that it calls |
 | `…__copy1` | In a [copy of the shared code](../specifications/bunaot/code.md#copies-of-shared-code) |
 
 A thunk that would have the name of another one ends with its code offset.
+
+Names such as `native_console_log` and `JSInt_minus_200` are not addresses. They are members of
+[enums](types.md#numbers-as-enums) and of [`JSValue`](types.md#values-and-cells).
 
 ## Regular expressions
 

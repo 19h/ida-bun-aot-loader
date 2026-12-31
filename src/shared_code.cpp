@@ -888,6 +888,7 @@ void Builder::find_effects(const InstanceLayout& instance)
         return found != m_stubs.end() ? main_of(*found).at : none;
     };
     finder.set_pair_for_vectors(place_of("SaveFPRs"), place_of("RestoreFPRs"));
+    finder.set_table_of_native_functions(instance.field("builtinBindings.directFunctions"));
     if (m_tables) {
         // registersClobberedByPreserveMostLeaves() in stubs/AOTStubRegisters.h
         constexpr Registers kept_on_x86 = register_bit(x86::rcx) | register_bit(x86::rdx) | register_bit(x86::rsi)
@@ -1307,6 +1308,11 @@ SharedEntry Builder::entry_of(const Stub& stub) const
                 "\nanswers in the flags: true if {}", signature->is_true_if_not_zero ? "not zero (jne)" : "zero (je)");
         if (signature->has_zero)
             entry.comment += "\nthe zero flag says whether the result is 0";
+        // Slow paths save all vector registers for operations of the runtime, which says nothing about arguments.
+        constexpr Registers general = register_bit(first_vector_register) - 1;
+        entry.undeclared = stub.effects.taken & registers_of_calls(m_image.is_x86()) & general;
+        for (const Argument& argument : signature->arguments)
+            entry.undeclared &= ~register_bit(argument.reg);
     }
     return entry;
 }
@@ -1593,9 +1599,31 @@ void SharedCode::add_code(std::vector<CodeItem>& items) const
                 .name = copy && !entry.name.empty() ? std::format("{}__copy{}", entry.name, copy) : entry.name,
                 .comment = entry.comment,
                 .prototype = entry.prototype,
-                .folder = entry.folder });
+                .folder = entry.folder,
+                .undeclared = entry.undeclared });
         }
     }
+}
+
+// The instruction in front of `end` if the code from `start` on goes on there. Nothing if what is between them is not only
+// instructions.
+std::optional<uint32_t> SharedCode::last_step_before(uint32_t end, uint32_t start) const
+{
+    for (uint32_t at = start; at < end;) {
+        const std::optional<CodeStep> step = code_step_at(m_image, at);
+        if (!step || step->next <= at)
+            return std::nullopt;
+        if (step->next == end) {
+            bool goes_on = step->flow == CodeStep::Flow::GoesOn || step->flow == CodeStep::Flow::Branches;
+            if (step->flow == CodeStep::Flow::Calls) { // the entry is a return address
+                const SharedEntry* callee = entry(step->target);
+                goes_on = callee && !callee->noreturn;
+            }
+            return goes_on ? std::optional(at) : std::nullopt;
+        }
+        at = step->next;
+    }
+    return std::nullopt;
 }
 
 void SharedCode::annotate(Annotations& notes) const
@@ -1603,6 +1631,17 @@ void SharedCode::annotate(Annotations& notes) const
     for (uint32_t copy : m_copies) {
         for (const Comment& comment : m_comments)
             notes.comment(m_image.place_of_code(copy + comment.at), comment.topic, comment.text);
+    }
+    // Stubs that run into the next entry. IDA has no reference for that, and its analysis removes a function that nothing
+    // but the one in front of it leads to.
+    for (size_t index = 1; index < m_entries.size(); ++index) {
+        const uint32_t entry = m_entries[index].code_start;
+        const std::optional<uint32_t> last = last_step_before(entry, m_entries[index - 1].code_start);
+        for (uint32_t copy : m_copies) {
+            if (last)
+                notes.references.push_back(
+                    { m_image.place_of_code(copy + *last), m_image.place_of_code(copy + entry), ReferenceKind::Jump });
+        }
     }
     // Each row of StubAddresses points at one of the stubs above.
     const Range& section = m_image.header().section(Section::StubAddresses);

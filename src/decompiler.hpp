@@ -22,6 +22,10 @@ bool start_decompiler(bool is_x86);
 // the code starts in the database.
 void name_registers(ea_t code, const Image&, const Analysis&, bool has_prototypes, const Progress&);
 
+// Several arguments of a native function are an array on the stack. Without a type for it, the decompiler makes a variable
+// of each and only shows that the first one is used.
+void type_stack_arrays(ea_t code, const Analysis&);
+
 void write_pseudocode_comments(ea_t code, const Analysis&, const Progress&);
 
 } // namespace bunaot

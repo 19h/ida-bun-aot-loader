@@ -95,24 +95,29 @@ target_compile_options(aot_image PRIVATE ${warnings})
 find_package(Threads REQUIRED)
 target_link_libraries(aot_image PUBLIC Threads::Threads)
 
-# Not ida_add_loader(): that writes into the IDA installation while building.
+# Not ida_add_loader() and ida_add_plugin(): these write into the IDA installation while building.
 add_library(bun_aot MODULE src/database.cpp src/database_types.cpp src/decompiler.cpp src/loader.cpp)
 target_link_libraries(bun_aot PRIVATE aot_image idasdk::loader)
-set_target_properties(bun_aot PROPERTIES PREFIX "" SUFFIX "${IDA_DLLEXT}")
-if(NOT MSVC)
-    target_compile_options(bun_aot PRIVATE -Wno-deprecated-declarations)
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Otherwise a missing source file only shows when IDA refuses the loader.
-    target_link_options(bun_aot PRIVATE -Wl,-z,defs)
-endif()
+add_library(bun_aot_hexrays MODULE src/hexrays_plugin.cpp)
+target_link_libraries(bun_aot_hexrays PRIVATE idasdk::plugin)
+foreach(module bun_aot bun_aot_hexrays)
+    set_target_properties(${module} PROPERTIES PREFIX "" SUFFIX "${IDA_DLLEXT}")
+    if(NOT MSVC)
+        target_compile_options(${module} PRIVATE -Wno-deprecated-declarations)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Otherwise a missing source file only shows when IDA refuses the module.
+        target_link_options(${module} PRIVATE -Wl,-z,defs)
+    endif()
+endforeach()
 
 add_executable(aot_dump tools/aot_dump.cpp)
 target_link_libraries(aot_dump PRIVATE aot_image)
 target_compile_options(aot_dump PRIVATE ${warnings})
 
-# IDA looks for loaders in this subdirectory of its user directory.
+# IDA looks for them in these subdirectories of its user directory.
 install(TARGETS bun_aot LIBRARY DESTINATION loaders)
+install(TARGETS bun_aot_hexrays LIBRARY DESTINATION plugins)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -125,10 +130,11 @@ if(BUILD_TESTING)
     set(BUNAOT_TEST_BUN "bun" CACHE STRING "Bun command for tests, as a CMake list")
     if(BUNAOT_TEST_IDAT)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
-        foreach(example texts loop)
+        foreach(example texts loop direct)
             add_test(NAME ${example} COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures.py" ${example}
-                "$<TARGET_FILE:aot_dump>" "$<TARGET_FILE:bun_aot>" "${BUNAOT_TEST_IDAT}" ${BUNAOT_TEST_BUN})
+                "$<TARGET_FILE:aot_dump>" "$<TARGET_FILE:bun_aot>" "$<TARGET_FILE:bun_aot_hexrays>"
+                "${BUNAOT_TEST_IDAT}" ${BUNAOT_TEST_BUN})
             set_tests_properties(${example} PROPERTIES TIMEOUT 240)
         endforeach()
         add_test(NAME formats COMMAND Python3::Interpreter

@@ -8,7 +8,9 @@
 #include <bit>
 #include <cctype>
 #include <map>
+#include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace bunaot {
@@ -54,6 +56,11 @@ struct Findings {
         uint32_t request; // row of the table, for a class
         uint32_t base;    // entry of shared code that gives what it extends
     };
+    struct Native {
+        uint32_t offset; // of a native function in the table that calls go through
+        uint32_t callee; // entry of shared code that gives the function object that is called
+        auto operator<=>(const Native&) const = default;
+    };
     struct Kept {
         uint32_t offset; // in the statics
         uint32_t closure;
@@ -85,6 +92,8 @@ struct Findings {
     std::vector<Made> made {};
     std::vector<Made> near {}; // functions whose code is next to the place, which may be the maker instead
     std::vector<Extending> extending {};
+    std::set<Native> natives {};
+    std::vector<StackArray> stack_arrays {};
     std::vector<Kept> kept {};
     std::vector<Literal> literals {};
     std::vector<Owner> owners {};
@@ -136,6 +145,8 @@ public:
         m_fetched.clear();
         m_fetches = false;
         m_text = {};
+        m_lowest_stack = 0;
+        m_arrays.clear();
     }
     bool is_string_switch(uint32_t) const override { return false; }
     // A variable of a module that code may read too early is compared with a mark, and the error has its name.
@@ -165,7 +176,15 @@ public:
         ++m_findings.boxed.all;
         m_findings.boxed.wrong += !is_boxed_constant(*value);
     }
-    void finish() override { }
+    void finish() override
+    {
+        // Where a call is made with more on the stack than others have, nothing says how a decompiler counts.
+        for (const Array& array : m_arrays) {
+            if (array.stack == m_lowest_stack)
+                m_findings.stack_arrays.push_back(
+                    { m_start, array.call, static_cast<uint32_t>(array.start - m_lowest_stack), array.count });
+        }
+    }
 
     // Returns the key that the call has as an operand, or 0.
     uint32_t call(const Step& step, uint32_t index, Tracker& tracker) override
@@ -176,6 +195,7 @@ public:
         std::optional<uint32_t> flags;
         std::optional<uint32_t> slot;
         std::optional<uint32_t> request;
+        std::optional<uint32_t> native;
         bool is_made = false;
         const bool makes_text = m_shared.entries()[index].name.contains("CreateConstant");
         for (const auto& [reg, parameter] : m_shared.operands(entry)) {
@@ -206,6 +226,7 @@ public:
             case Space::RegExpFlags: flags = word; break;
             case Space::StaticsOffset: slot = word; break;
             case Space::Request: request = word; break;
+            case Space::DirectFunction: native = word; break;
             case Space::StringCell:
                 if (makes_text)
                     m_text = { reg, 0, word };
@@ -234,8 +255,12 @@ public:
         if (gives_known_object(entry_of_call.name)) {
             remember(m_fetched, { 0, index });
             m_fetches = true; // the result is there behind the call
-        } else if (request && !m_fetched.empty())
-            find_base(*request, prototype, tracker);
+        } else if (const Fetched* base = request ? fetched_in(prototype, "heritage", tracker) : nullptr)
+            m_findings.extending.push_back({ *request / 4, base->entry });
+        else if (const Fetched* callee = native ? fetched_in(prototype, "callee", tracker) : nullptr)
+            m_findings.natives.insert({ *native, callee->entry });
+        if (native)
+            find_arguments(step.at, prototype, tracker);
         for (uint32_t rest = m_argument_registers; rest; rest &= rest - 1) {
             const uint8_t reg = static_cast<uint8_t>(std::countr_zero(rest));
             const Value& value = tracker.in(reg);
@@ -275,6 +300,8 @@ public:
 
     void step(const Step& step, Tracker& tracker) override
     {
+        if (const Value& stack = tracker.in(tracker.stack_register()); stack.is(Kind::Stack))
+            m_lowest_stack = std::min(m_lowest_stack, stack.number);
         if (step.action != Action::Store && step.action != Action::StoreConstant)
             return;
         const Memory& memory = step.memory;
@@ -338,6 +365,14 @@ private:
     struct Fetched {
         uint32_t value; // identity
         uint32_t entry;
+    };
+
+    // Arguments of a call. Places count from the stack pointer at the start of the function.
+    struct Array {
+        uint32_t call;
+        uint32_t count;
+        int64_t start;
+        int64_t stack; // pointer at the call
     };
 
     // Only the last ones, since they are looked through again and again and are used soon.
@@ -407,14 +442,32 @@ private:
         m_makes_pair = true; // the result is there behind the call
     }
 
-    void find_base(uint32_t request, std::string_view prototype, const Tracker& tracker)
+    // Several arguments of a native function on the stack. A single one is no array.
+    void find_arguments(uint32_t at, std::string_view prototype, const Tracker& tracker)
     {
-        const std::optional<uint8_t> heritage = register_of(prototype, "heritage");
-        if (!heritage)
+        const std::optional<uint8_t> arguments = register_of(prototype, "arguments");
+        const std::optional<uint8_t> count = register_of(prototype, "argumentCount");
+        if (!arguments || !count)
             return;
-        const auto base = std::ranges::find(m_fetched, tracker.state.registers[*heritage], &Fetched::value);
-        if (base != m_fetched.end() && base->value)
-            m_findings.extending.push_back({ request / 4, base->entry });
+        const Value& start = tracker.in(*arguments);
+        const Value& number = tracker.in(*count);
+        const Value& stack = tracker.in(tracker.stack_register());
+        if (!start.is(Kind::Stack) || !stack.is(Kind::Stack) || !(number.is(Kind::Number) || number.is(Kind::LowNumber)))
+            return;
+        const auto size = static_cast<uint32_t>(number.number);
+        const bool is_in_frame = start.number >= stack.number && start.number + int64_t { size } * 8 <= 0;
+        if (size > 1 && is_in_frame)
+            m_arrays.push_back({ at, size, start.number, stack.number });
+    }
+
+    // What a parameter is given, if it is one of those objects; else nullptr.
+    const Fetched* fetched_in(std::string_view prototype, std::string_view parameter, const Tracker& tracker) const
+    {
+        const std::optional<uint8_t> reg = m_fetched.empty() ? std::nullopt : register_of(prototype, parameter);
+        if (!reg)
+            return nullptr;
+        const auto known = std::ranges::find(m_fetched, tracker.state.registers[*reg], &Fetched::value);
+        return known != m_fetched.end() && known->value ? &*known : nullptr;
     }
 
     std::optional<uint32_t> offset_in_statics(int64_t place) const
@@ -457,6 +510,8 @@ private:
     bool m_makes_pair { false };
     std::vector<Fetched> m_fetched {};
     bool m_fetches { false };
+    int64_t m_lowest_stack { 0 }; // of the function so far
+    std::vector<Array> m_arrays {};
 };
 
 constexpr std::string_view names_of_spaces[] = {
@@ -911,6 +966,38 @@ void References::suggest_names(std::span<const Findings> results, Functions& fun
                 known->second.clear();
         }
     }
+
+    // One native function can be that of several built-in ones, and then has the name of none.
+    for (const Findings& result : results) {
+        m_stack_arrays.insert(m_stack_arrays.end(), result.stack_arrays.begin(), result.stack_arrays.end());
+        for (const Findings::Native& next : result.natives) {
+            std::string name = text_of_base(m_shared.entries()[next.callee]);
+            name.resize(std::min(name.size(), name.find('\n')));
+            for (std::string_view kind : { "the builtin ", "the global variable " }) {
+                if (name.starts_with(kind))
+                    name.erase(0, kind.size());
+            }
+            if (const auto [known, is_new] = m_native_functions.try_emplace(next.offset, name); known->second != name)
+                known->second.clear();
+        }
+    }
+}
+
+EnumType References::enum_of_native_functions() const
+{
+    constexpr size_t longest = 60;
+    EnumType result { std::string(enum_of(Space::DirectFunction)), 4, {} };
+    std::unordered_set<std::string> known;
+    for (const auto& [offset, function] : m_native_functions) {
+        if (function.empty())
+            continue;
+        std::string name = "native_" + part_of_name(function);
+        name.resize(std::min(name.size(), longest));
+        while (!known.insert(name).second)
+            name += std::format("_{:x}", offset);
+        result.values.push_back({ std::move(name), offset });
+    }
+    return result;
 }
 
 std::string References::text_of_base(const SharedEntry& entry) const

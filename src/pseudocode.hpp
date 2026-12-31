@@ -25,4 +25,9 @@ struct PseudocodeComment {
 std::vector<PseudocodeComment> comments_for_pseudocode(const Image&, std::span<const CodeItem>, std::span<const CodeTail>,
     std::span<const CodeExit>, std::span<const Comment>, std::span<const Line>);
 
+// One array for all calls that use the same place, as long as the longest one, and none that overlap. Only of calls that are
+// in the function itself and not in a piece that CodeParts makes another one of. Ascending.
+std::vector<StackArray> arrays_for_pseudocode(
+    std::span<const CodeItem>, std::span<const CodeTail>, std::vector<StackArray>);
+
 } // namespace bunaot

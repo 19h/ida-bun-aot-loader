@@ -11,8 +11,10 @@
 // The file can be an image, or an executable or program that contains one.
 #include "analysis.hpp"
 #include "find_image.hpp"
+#include "stub_prototypes.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
 #include <format>
@@ -40,7 +42,7 @@ std::string on_one_line(std::string text)
 
 constexpr std::string_view kinds[] { "function", "stub", "thunk", "regexp", "ffi", "wasm", "handler", "part" };
 
-void print_items(const Analysis& analysis)
+void print_items(const Image& image, const Analysis& analysis)
 {
     for (const CodeItem& item : analysis.code) {
         print("item {} {} 0x{:x} 0x{:x} {} {}\n", kinds[static_cast<unsigned>(item.kind)], static_cast<int32_t>(item.index), item.code_start,
@@ -51,6 +53,12 @@ void print_items(const Analysis& analysis)
             print("folder 0x{:x} {}\n", item.code_start, item.folder);
         if (item.noreturn)
             print("noreturn 0x{:x}\n", item.code_start);
+        if (item.undeclared) {
+            std::string registers;
+            for (uint64_t rest = item.undeclared; rest; rest &= rest - 1)
+                registers += ' ' + register_name(image.is_x86(), static_cast<unsigned>(std::countr_zero(rest)));
+            print("undeclared 0x{:x}{}\n", item.code_start, registers);
+        }
     }
     for (const CodeTail& tail : analysis.tails)
         print("tail 0x{:x} 0x{:x} 0x{:x}\n", tail.code_start, tail.code_end, tail.function);
@@ -76,6 +84,8 @@ void print_notes(const Image& image, const Analysis& analysis)
         print("comment {} {}\n", place(comment.at), on_one_line(comment.text));
     for (const PseudocodeComment& comment : analysis.pseudocode)
         print("pseudocode 0x{:x} 0x{:x} {}\n", comment.function, comment.code_offset, comment.text);
+    for (const StackArray& array : analysis.stack_arrays)
+        print("stack_array 0x{:x} 0x{:x} {}\n", array.function, array.offset, array.count);
     for (const Line& line : analysis.notes.lines)
         print("line {} {}\n", place(line.at), on_one_line(line.text));
     for (const DataName& name : analysis.notes.names)
@@ -215,7 +225,7 @@ int main(int argc, char** argv)
     const Analysis analysis(*image);
     print_summary(*place, *image, analysis);
     if (has_items)
-        print_items(analysis);
+        print_items(*image, analysis);
     if (has_notes)
         print_notes(*image, analysis);
     if (has_tables) {

@@ -88,3 +88,5 @@ To speed up the first look:
 | Strings make no sense on ARM64 | [Page size](../analysis/README.md#known-limits) |
 | Functions are named by number only | The image has no names, for example because it is obfuscated |
 | No pseudocode comments | [Decompiler version](building.md#ida-93-and-later) |
+| Pseudocode has `(unsigned int)cage + …` | [The plugin](../analysis/README.md#the-plugin) is not installed |
+| An update of the loader changes nothing | The database is older. Load the program again |

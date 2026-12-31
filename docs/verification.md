@@ -12,7 +12,8 @@ Unless stated otherwise, the host was Linux x86-64.
 | Sample | 6 | x86-64, 231,981,056 bytes, 326,303 functions |
 | Claude Code 2.1.358 | 6 | Linux x86-64, Linux ARM64, macOS ARM64, Windows x86-64 |
 | `texts.ts`, `loop.ts` | 8 | [`tests/`](../tests), compiled with Bun 1.5.0 for Linux x86-64 and ARM64 |
-| `texts.ts`, `loop.ts` | 10 | The same, compiled with a [preview build of Bun](https://github.com/oven-sh/bun/pull/51583), `e82bb3811` |
+| `direct.ts` | 8 | The same directory and Bun, for Linux x86-64 only |
+| `texts.ts`, `loop.ts` | 10 | The first two, compiled with a [preview build of Bun](https://github.com/oven-sh/bun/pull/51583), `e82bb3811` |
 | Converted | 7, 10 | Format 8 of `texts.ts`, converted by [`tests/formats.py`](../tests/formats.py) |
 
 ## Current state
@@ -27,6 +28,18 @@ Commit `1167853`, 2026-12-30.
 | `formats`, IDA 9.6 | Passed in 71 s. An earlier run on a busy host exceeded the limit of 240 s |
 | Extracted image and whole executable in IDA 9.6 | Same functions, names and addresses |
 | ARM64 builds of three small programs, `aot_dump` | The same string constants at as many places as on x86-64 |
+
+### Calls of native functions
+
+The change after `fcdb234` that adds their arguments to the pseudocode, 2026-12-31. IDA 9.6, Bun 1.5.0, x86-64.
+
+| Check | Result |
+| --- | --- |
+| `constants`, `texts`, `loop`, `direct`, `formats` | Passed |
+| Stubs in the database after autoanalysis, four small programs | All present. At `fcdb234`, 52 of 1,411 functions of `loop.ts` were missing or had lost their name after loading |
+| All functions decompiled, a program of one line and `loop.ts` | 1,188 and 1,411, no failure |
+| The same with and without the plugin | 1 and 6 texts differ, only in constants made with `cage` and what follows from them |
+| `aot_dump --items --notes`, Claude Code 2.1.358 for Linux x86-64 | No new warning. Four prototypes changed, all of `CallDirectFunction` |
 
 ### Large programs
 
@@ -85,6 +98,8 @@ The literal access patterns and the first results for format 8, ARM64 and positi
 
 ## Not verified
 
+- Calls of native functions and the plugin on ARM64
+- The plugin in IDA 9.3 to 9.5, and in a large program
 - Building and loading on Windows and macOS
 - Claude Code 2.1.358 for Windows at the current commit
 - An image of format 7 or 9 from an engine build

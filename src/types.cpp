@@ -168,6 +168,53 @@ constexpr NamedArea named_areas[] {
     { Area::BuiltinCells, "AOTBuiltinCells", "JSCell *", 8, Space::BuiltinCell, 1 },
 };
 
+// Whether Types::declare_named_places() makes the struct AOTBuiltinCells for the image.
+bool has_named_builtin_cells(const InstanceLayout& instance)
+{
+    const InstanceLayout::Part& cells = instance.part(Area::BuiltinCells);
+    return cells.end - cells.start >= 8;
+}
+
+// The instance has a pointer to them, which is one to any cells in the declarations that all images share.
+std::string with_builtin_cells(std::string declaration, const InstanceLayout& instance)
+{
+    constexpr std::string_view member = "JSCell **builtinCells;";
+    if (const size_t at = declaration.find(member); at != declaration.npos && has_named_builtin_cells(instance))
+        declaration.replace(at, member.size(), "AOTBuiltinCells *builtinCells;");
+    return declaration;
+}
+
+constexpr std::string_view enum_of_values = "enum JSValue :";
+
+// The enum of the constants among the values, together with the boxed numbers that the code takes from memory.
+std::string with_numbers(std::string declaration, const Image& image, const Constants& constants)
+{
+    constexpr size_t most = 4096; // IDA reads all of them for each program
+    std::unordered_set<uint64_t> values;
+    std::unordered_set<std::string> names;
+    std::string more;
+    for (const Constants::Constant& constant : constants.constants()) {
+        if (constant.kind != Constants::Kind::Value)
+            continue;
+        const uint64_t value = load_from<uint64_t>(image.code(), constant.start);
+        constexpr uint64_t mark_of_integers = 0xfffe000000000000; // also the integer 0
+        const bool is_constant = !(value >> 32); // undefined, true: the enum has them
+        const std::optional<std::string> text = is_constant || value == mark_of_integers ? std::nullopt : text_of_value(value);
+        if (!text || !values.insert(value).second)
+            continue;
+        std::string name = std::format("{}_{}{}", value > mark_of_integers ? "JSInt" : "JSDouble",
+            text->starts_with('-') ? "minus_" : "", part_of_name(*text));
+        if (!names.insert(name).second)
+            names.insert(name += std::format("_{:x}", value));
+        more += std::format(", {} = 0x{:x}", name, value);
+        if (values.size() == most)
+            break;
+    }
+    if (const size_t end = declaration.find(" }", declaration.find(enum_of_values)); end != declaration.npos)
+        declaration.insert(end, more);
+    return declaration;
+}
+
 // Besides the words of C, IDA has many of its own, others in each version: __export, __finally, __FILE__. This also takes
 // names for them that are none, since one that IDA cannot read costs the whole struct.
 bool is_word_of_ida(std::string_view name)
@@ -245,7 +292,8 @@ std::string area_type(const Image& image, const InstanceLayout& parts, const Eng
     }
     if (instance.is_known()) {
         const EngineLayout& layout = *instance.layout();
-        rows.push_back({ -EngineInstance::size_of_prefix, 0, std::string(body_of(declaration_of(layout, "struct AOTInstancePrefix {"))) });
+        rows.push_back({ -EngineInstance::size_of_prefix, 0,
+            with_builtin_cells(std::string(body_of(declaration_of(layout, "struct AOTInstancePrefix {"))), parts) });
         rows.push_back({ 0, instance.size(), std::string(body_of(declaration_of(layout, "struct AOTInstance {"))) });
         // The build for x86-64 that is not hardened has them in the instance.
         if (!image.is_x86() || is_hardened)
@@ -286,7 +334,7 @@ const generated::Operation* find_operation(std::string_view name)
 } // namespace
 
 Types::Types(const Image& image, const EngineInstance& engine_instance, const InstanceLayout& instance,
-    const SharedCode& shared, const Numbers& numbers)
+    const SharedCode& shared, const Numbers& numbers, const Constants& constants)
     : m_image(image)
     , m_instance(instance)
     , m_shared(shared)
@@ -294,7 +342,7 @@ Types::Types(const Image& image, const EngineInstance& engine_instance, const In
     , m_engine_instance(engine_instance)
 {
     declare_image();
-    declare_engine();
+    declare_engine(constants);
     declare_operations();
     declare_named_places();
     m_declarations.push_back(area_type(image, instance, m_engine_instance));
@@ -307,7 +355,7 @@ void Types::declare_image()
     m_declarations.push_back(program_table_types(m_image));
 }
 
-void Types::declare_engine()
+void Types::declare_engine(const Constants& constants_of_code)
 {
     // Without a layout that fits, those of the same version are good enough for the records of the image.
     const EngineLayout* layout = m_engine_instance.layout();
@@ -318,8 +366,14 @@ void Types::declare_engine()
             found = std::ranges::find(generated::layouts, 8u, &EngineLayout::format_version);
         layout = found != std::end(generated::layouts) ? &*found : &generated::layouts[0];
     }
+    if (has_named_builtin_cells(m_instance))
+        m_declarations.emplace_back("struct AOTBuiltinCells;");
     for (uint16_t index : layout->declarations) {
         std::string_view text = generated::declarations[index];
+        if (text.contains(enum_of_values)) {
+            m_declarations.push_back(with_numbers(std::string(text), m_image, constants_of_code));
+            continue;
+        }
         if (text.starts_with("struct AOTRealmWords {")) {
             std::span<const std::string_view> names = m_engine_instance.names_of_constants();
             std::string constants = "struct AOTLinkTimeConstants {\n";
@@ -341,7 +395,7 @@ void Types::declare_engine()
                 break;
             }
         }
-        m_declarations.emplace_back(text);
+        m_declarations.push_back(with_builtin_cells(std::string(text), m_instance));
     }
 }
 

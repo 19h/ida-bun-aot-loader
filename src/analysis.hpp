@@ -23,6 +23,7 @@ struct Analysis {
     std::vector<uint32_t> hidden_code;       // instructions that no other one names, in no order
     Annotations notes;
     std::vector<PseudocodeComment> pseudocode; // ascending by function
+    std::vector<StackArray> stack_arrays;  // see arrays_for_pseudocode()
     std::vector<std::string> declarations; // C, in the order to parse them
     std::vector<EnumType> enums;           // to be made behind the declarations
     std::vector<StructType> types;         // to be made behind the enums

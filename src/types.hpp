@@ -5,6 +5,7 @@
 
 #include <span>
 #include "aot_image.hpp"
+#include "constants.hpp"
 #include "engine_instance.hpp"
 #include "functions.hpp"
 #include "instance.hpp"
@@ -15,7 +16,7 @@ namespace bunaot {
 
 class Types {
 public:
-    Types(const Image&, const EngineInstance&, const InstanceLayout&, const SharedCode&, const Numbers&);
+    Types(const Image&, const EngineInstance&, const InstanceLayout&, const SharedCode&, const Numbers&, const Constants&);
 
     // To be parsed in this order. A text that fails to parse leaves the others usable.
     const std::vector<std::string>& declarations() const { return m_declarations; }
@@ -40,7 +41,7 @@ public:
 private:
     void declare_named_places();
     void declare_image();
-    void declare_engine();
+    void declare_engine(const Constants&);
     void declare_operations();
     void make_enums();
     void make_enum_of_keys();

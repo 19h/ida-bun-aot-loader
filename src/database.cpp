@@ -86,7 +86,7 @@ public:
         run("Creating comments", &Writer::create_comments);
         if (m_options.lines)
             run("Creating lines", &Writer::create_lines);
-        if (m_options.registers || m_options.pseudocode)
+        if (m_options.registers || m_options.prototypes || m_options.pseudocode)
             run("Preparing the decompiler", &Writer::prepare_decompiler);
         run("Creating entry points", &Writer::create_entry_points);
         inf_set_strlit_names(names_strings);
@@ -233,6 +233,15 @@ private:
     void create_functions()
     {
         const std::vector<CodeItem>& code = m_analysis.code;
+        // create_insn() removes a function right behind the instruction together with its name, such as the stub that an
+        // entry of one instruction runs into. So the first instructions of all functions are there before any of them, and
+        // the last ones of those that run into the next, which have a reference to it.
+        for (const CodeItem& item : code)
+            make_code(m_code + item.code_start);
+        for (const Reference& reference : m_analysis.notes.references) {
+            if (reference.kind == ReferenceKind::Jump)
+                make_code(m_base + reference.from);
+        }
         for (size_t first = 0; first < code.size();) {
             size_t last = first;
             while (last < code.size() && !code[last].code_end)
@@ -279,7 +288,7 @@ private:
                 function.flags |= FUNC_UNWIND;
         }
         // IDA refuses a function whose first instruction does not exist yet. The analysis creates the others.
-        if (!create_insn(function.start_ea)) {
+        if (!make_code(function.start_ea)) {
             // A stub that nobody can call is only a trap, and IDA 9.3 does not know that of ARM64.
             create_dword(function.start_ea, sizeof(uint32_t));
             set_cmt(function.start_ea, shortened(item.comment).c_str(), false);
@@ -567,6 +576,8 @@ private:
         auto progress = [this](size_t done, size_t count) { check_for_cancel(done, count); };
         if (m_options.registers)
             name_registers(m_code, m_image, m_analysis, m_options.prototypes, progress);
+        if (m_options.prototypes)
+            type_stack_arrays(m_code, m_analysis);
         if (m_options.pseudocode)
             write_pseudocode_comments(m_code, m_analysis, progress);
     }

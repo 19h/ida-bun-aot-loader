@@ -146,6 +146,7 @@ std::string_view enum_of(Space space)
     case Space::Request: return "AOTClassRequest";
     case Space::JSType: return "JSType";
     case Space::TypedArrayType: return "AOTTypedArrayType";
+    case Space::DirectFunction: return "AOTDirectFunctionOffset";
     default: return {};
     }
 }

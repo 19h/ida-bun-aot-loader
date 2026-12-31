@@ -36,6 +36,10 @@ public:
         m_restore = restore;
     }
 
+    // Place in the instance of the address of the table with the functions of native bindings, which keep the same registers
+    // as the operations of the runtime do.
+    void set_table_of_native_functions(std::optional<int32_t> place) { m_place_of_native_functions = place; }
+
     // Of an operation that keeps almost everything for its caller, by entry of the runtime table; 0 for the others.
     void set_changed_by_operations(std::vector<Registers> changed) { m_changed_by_operations = std::move(changed); }
 
@@ -70,6 +74,7 @@ private:
     std::span<const std::optional<Registers>> m_taken_by_operations;
     std::vector<Registers> m_changed_by_operations;
     std::optional<int32_t> m_place_of_handlers;
+    std::optional<int32_t> m_place_of_native_functions {};
     std::vector<uint32_t> m_handlers; // indices of entries, table after table
     uint32_t m_save { none };
     uint32_t m_restore { none };

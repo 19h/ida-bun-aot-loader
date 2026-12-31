@@ -45,7 +45,7 @@ and always stay.
 | `no-lines` | `try {` and `} // try` |
 | `no-operands` | Struct members and enum members in instructions |
 | `no-types` | [Structures of object layouts](../analysis/types.md#object-structures). Engine types and enums stay |
-| `no-prototypes` | Function prototypes |
+| `no-prototypes` | Function prototypes, and in the decompiler the type of arguments on the stack |
 | `no-registers` | Names of the engine registers in the decompiler |
 | `no-references` | References that the loader adds |
 | `no-folders` | Folders in the function list |

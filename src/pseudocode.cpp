@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iterator>
+#include <tuple>
 
 namespace bunaot {
 
@@ -228,6 +229,21 @@ std::vector<PseudocodeComment> comments_for_pseudocode(const Image& image, std::
     std::ranges::stable_sort(result, {}, place);
     auto repeated = std::ranges::unique(result, {}, place);
     result.erase(repeated.begin(), repeated.end());
+    return result;
+}
+
+std::vector<StackArray> arrays_for_pseudocode(
+    std::span<const CodeItem> code, std::span<const CodeTail> tails, std::vector<StackArray> arrays)
+{
+    std::erase_if(arrays, [&](const StackArray& array) { return function_at(code, tails, array.call) != array.function; });
+    std::ranges::sort(arrays, {}, [](const StackArray& array) { return std::tuple(array.function, array.offset, ~array.count); });
+    std::vector<StackArray> result;
+    for (const StackArray& array : arrays) {
+        const bool is_free = result.empty() || result.back().function != array.function
+            || array.offset >= result.back().offset + uint64_t { result.back().count } * 8;
+        if (is_free)
+            result.push_back(array);
+    }
     return result;
 }
 

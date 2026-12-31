@@ -7,8 +7,11 @@ import traceback
 import ida_auto
 import ida_bytes
 import ida_funcs
+import ida_hexrays
+import ida_idaapi
 import ida_kernwin
 import ida_nalt
+import ida_name
 import ida_pro
 import ida_typeinf
 import ida_ua
@@ -75,12 +78,52 @@ def verify(report, analyzed=False):
         start, end = report['functions'][0]
         assert start <= uses[0][0] - code < end, uses
         return uses
-    assert len(uses) == 14, uses
+    assert len(uses) == report['uses'], uses
     assert {i for _, i, _ in uses} == set(range(len(constants))), uses
     if len(constants) == 7:
         # The new analysis finds the literal at each call and compare site, not only at materializations.
         assert {m for _, _, m in uses} <= {'mov', 'call', 'bl', 'ldr', 'adrp', 'add', 'cmp', 'test'}, uses
     return uses
+
+
+def verify_stubs(report):
+    # Some of them run into the next one. Neither the instructions of the first nor autoanalysis may remove the second.
+    if report['arm']:
+        return  # not tried yet
+    code = ida_nalt.get_imagebase() + ida_bytes.get_qword(ida_nalt.get_imagebase() + 40)
+    lost = [name for start, name in report['stubs']
+            if getattr(ida_funcs.get_func(code + start), 'start_ea', None) != code + start
+            or ida_name.get_name(code + start) != name]
+    assert not lost, lost
+
+
+def verify_pseudocode(report):
+    """The module of direct.ts: console.log(-200), console.error(text, value), console.log(text, 2.5, true)."""
+    version = ida_kernwin.get_kernel_version()
+    # The loader does not talk to the decompiler of IDA 9.3.
+    if tuple(int(x) for x in version.split('.')[:2]) < (9, 4) or not ida_hexrays.init_hexrays_plugin():
+        print('PSEUDOCODE NOT CHECKED', version)
+        return
+    code = ida_nalt.get_imagebase() + ida_bytes.get_qword(ida_nalt.get_imagebase() + 40)
+    text = str(ida_hexrays.decompile(code + report['functions'][0][0]))
+    body = text[text.index('\n{'):]
+    calls = [re.split(r',\s*', call.strip())
+             for call in re.findall(r'stub_CallDirectFunction_WithHostFrame\(([^;]*)\);', body)]
+    assert [call[1:4] for call in calls] == [['JSUndefined', 'arguments', f'{count}u'] for count in (1, 2, 3)], text
+    assert [call[5] for call in calls] == ['native_console_log', 'native_console_error', 'native_console_log'], text
+    for call, getter in zip(calls, ('log', 'error', 'log')):
+        assert f'{call[0]} = builtin_console_{getter}();' in body, text
+        assert f'{call[4]} = ' in body, text  # the global object, which stays in a register during the calls
+    assert 'JSValue arguments[3];' in body, text
+    if not report['arm']:
+        constant = ida_typeinf.tinfo_t()
+        assert ida_nalt.get_tinfo(constant, ida_name.get_name_ea(ida_idaapi.BADADDR, 'number_minus_200'))
+        assert constant.get_type_name() == 'JSValue', constant
+        # A plugin of the user that reads constants itself, such as one against obfuscation, leaves the type out.
+        assert re.search(r'arguments\[0\] = (JSInt_minus_200|0xFFFE0000FFFFFF38LL);', body), text
+    assert 'arguments[2] = JSTrue;' in body, text
+    # What the plugin is for.
+    assert 'cage' not in body and 'return JSUndefined;' in body, text
 
 
 try:
@@ -90,12 +133,16 @@ try:
     if report.get('probe'):
         print('LITERAL CHECK PASSED')
         ida_pro.qexit(0)
+    verify_stubs(report)
     ida_auto.auto_wait()
     assert verify(report, analyzed=True) == initial
     for ea, _, _ in initial:
         ida_auto.plan_ea(ea)
     ida_auto.auto_wait()
     assert verify(report, analyzed=True) == initial
+    verify_stubs(report)
+    if report.get('pseudocode'):
+        verify_pseudocode(report)
     print('LITERAL CHECK PASSED', ida_kernwin.get_kernel_version())
 except Exception:
     traceback.print_exc()

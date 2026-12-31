@@ -26,6 +26,7 @@ struct SharedEntry {
     // Registers that a stub uses what its caller had in, and that it changes: bit n, vector registers from bit 32.
     uint64_t taken { 0 };
     uint64_t changed { 0 };
+    uint64_t undeclared { 0 }; // those of `taken` that calls use and that its prototype does not have
 };
 
 // What a function of the shared code does with a register that it is given.
@@ -67,6 +68,7 @@ public:
 
 private:
     uint32_t index_of(uint32_t code_offset) const;
+    std::optional<uint32_t> last_step_before(uint32_t end, uint32_t start) const;
 
     const Image& m_image;
     const EngineTables* m_engine { nullptr };

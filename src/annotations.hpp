@@ -26,6 +26,7 @@ struct CodeItem {
     std::string comment {};  // lines
     std::string prototype {}; // C declaration of a function called `f`; empty if unknown
     std::string folder {};   // path in the list of functions, separated by '/'
+    uint64_t undeclared { 0 }; // registers that a stub reads though its prototype does not have them; see SharedEntry
 };
 
 // A jump that a decompiler does not follow, since it goes to a place in another function, or to a byte that is no
@@ -42,6 +43,15 @@ struct CodeTail {
     uint32_t code_start;
     uint32_t code_end;
     uint32_t function;
+};
+
+// Values on the stack that a call is given the address of: the arguments of a native function.
+struct StackArray {
+    uint32_t function; // code offsets: of its start,
+    uint32_t call;     // and of the call
+    uint32_t offset;   // from the lowest place that the stack pointer has in the function
+    uint32_t count;
+    auto operator<=>(const StackArray&) const = default;
 };
 
 // What a comment is about. Several at one address are joined in this order.

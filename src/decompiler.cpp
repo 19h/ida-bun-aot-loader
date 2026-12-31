@@ -9,6 +9,7 @@
 #include <loader.hpp>
 
 #include <algorithm>
+#include <format>
 #include <span>
 
 namespace bunaot {
@@ -120,6 +121,19 @@ void name_registers(ea_t code, const Image& image, const Analysis& analysis, boo
             add_func_regvar(function, function, code + analysis.end_of(image, index), registers[number].processor_name,
                 registers[number].name, nullptr);
         }
+    }
+}
+
+void type_stack_arrays(ea_t code, const Analysis& analysis)
+{
+    for (const StackArray& array : analysis.stack_arrays) {
+        lvar_saved_info_t variable;
+        variable.ll.location.set_stkoff(array.offset); // the decompiler counts from the lowest place as well
+        variable.ll.defea = code + array.function;
+        variable.size = ssize_t { array.count } * 8;
+        const std::string type = std::format("JSValue x[{}];", array.count);
+        if (parse_decl(&variable.type, nullptr, get_idati(), type.c_str(), PT_SIL))
+            modify_user_lvar_info(code + array.function, MLI_TYPE, variable);
     }
 }
 

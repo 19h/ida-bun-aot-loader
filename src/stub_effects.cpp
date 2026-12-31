@@ -16,8 +16,8 @@ struct StubEffectsFinder::Value {
         Other,     // `from` says of which registers it can be the value
         Sum,       // something + place
         Stack,     // the stack pointer at the start + place
-        Table,     // address in the runtime table
-        Operation, // what an entry of the runtime table holds
+        Table,     // address in the runtime table, or in another one that only has functions of C++
+        Operation, // what an entry of such a table holds
         Handler,   // what one of the tables of handlers holds, which starts at `place` in the instance
     };
     Registers from { 0 };
@@ -243,7 +243,8 @@ void StubEffectsFinder::Walk::load(uint8_t to, const walk::Memory& memory, std::
     } else if (memory.base < walk::most_registers) {
         const Value& base = state.registers[memory.base];
         const Value* index = memory.index < walk::most_registers ? &state.registers[memory.index] : nullptr;
-        if (memory.base == instance && !index && !memory.displacement)
+        const bool is_table = !memory.displacement || memory.displacement == m_finder.m_place_of_native_functions;
+        if (memory.base == instance && !index && is_table)
             result.kind = Kind::Table;
         else if (base.is(Kind::Table))
             result.kind = Kind::Operation;

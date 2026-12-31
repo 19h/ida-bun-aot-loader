@@ -23,6 +23,8 @@ def extract(executable):
 
 
 def expected_values(name, source):
+    if name == 'direct':
+        return ['bad quince', 'ripe medlar']
     if name == 'loop':
         return ['plum compote', ', ', 'quince jelly', 'unlabelled jar', 'even number ', 'odd number ', ' of ']
     return [
@@ -38,7 +40,7 @@ def inspect_image(dump, path, values):
     output = subprocess.check_output([dump, path, '--string-constants', '--items'], encoding='utf-8')
     warnings = [line for line in output.splitlines() if line.startswith('warning ')]
     # The wide-reference classification can resolve the one ambiguous comparison in loop.ts, so allow no warning too.
-    assert len(warnings) <= (0 if len(values) == 14 else 1), warnings
+    assert len(warnings) <= (1 if len(values) == 7 else 0), warnings
     constants = []
     functions = []
     for line in output.splitlines():
@@ -53,8 +55,33 @@ def inspect_image(dump, path, values):
             assert value == json.loads(quoted) == values[int(index)]
             constants.append([start, quoted])
     assert len(constants) == len(values)
-    assert len(functions) == (5 if len(values) == 14 else 16)
-    return dict(constants=constants, functions=functions, arm=data[90] == 0)
+    functions_expected, uses = {14: (5, 14), 7: (16, 14), 2: (2, 2)}[len(values)]
+    assert len(functions) == functions_expected
+    items = [line.split(' ', 6) for line in output.splitlines() if line.startswith(('item stub ', 'item thunk '))]
+    stubs = [[int(item[3], 16), item[5]] for item in items if item[5] != '-']
+    return dict(constants=constants, functions=functions, stubs=stubs, uses=uses, arm=data[90] == 0)
+
+
+def inspect_direct_calls(dump, path, report):
+    """What the analysis knows about the calls in direct.ts."""
+    lines = subprocess.check_output([dump, path, '--items', '--notes'], encoding='utf-8').splitlines()
+    items = [line.split(' ', 6) for line in lines if line.startswith('item ')]
+    stub, = [item[3] for item in items if item[5] == 'stub_CallDirectFunction_WithHostFrame']
+    prototype, = [line for line in lines if line.startswith(f'prototype {stub} ')]
+    places = (['X4', 'X3', 'X1', 'X2', 'X0', 'X9'] if report['arm'] else ['r8', 'rcx', 'rsi', 'rdx', 'rdi', 'r10'])
+    parameters = ['JSValue callee', 'JSValue thisValue', 'const JSValue *arguments', 'unsigned int argumentCount',
+                  'JSGlobalObject *globalObject', 'AOTDirectFunctionOffset functionOffset']
+    expected = ', '.join(f'{parameter}@<{place}>' for parameter, place in zip(parameters, places))
+    assert prototype.endswith(f'({expected})'), prototype
+    # Compiled code keeps the global object there during the call.
+    assert 'r12' not in prototype, prototype
+    assert not [line for line in lines if line.startswith(f'undeclared {stub} ')]
+    natives = {line.split()[0] for line in lines if line.startswith('  native_')}
+    assert natives == {'native_console_log', 'native_console_error'}, natives
+    arrays = [line.split()[1:] for line in lines if line.startswith('stack_array ')]
+    assert [(int(function, 16), count) for function, _, count in arrays] == [(report['functions'][0][0], '3')], arrays
+    # On ARM64 the code puts the number together itself.
+    assert report['arm'] or any('JSInt_minus_200 = 0xfffe0000ffffff38' in line for line in lines)
 
 
 def check_lookalikes(directory, path, loader, idat, report):
@@ -107,10 +134,11 @@ def check_lookalikes(directory, path, loader, idat, report):
     run_ida(directory, loader, idat, image, dict(report, probe=True, functions=[[start, end]]))
 
 
-def run_ida(directory, loader, idat, image, report):
-    loaders = directory / 'loaders'
-    loaders.mkdir()
-    shutil.copy(loader, loaders)
+def run_ida(directory, loader, idat, image, report, plugin=None):
+    for kind, module in ('loaders', loader), ('plugins', plugin):
+        if module:
+            (directory / kind).mkdir()
+            shutil.copy(module, directory / kind)
     env = os.environ.copy()
     # Use this build without installing it. Retain the user's IDA configuration.
     env['IDAUSR'] = os.pathsep.join([str(directory), env.get('IDAUSR', str(Path.home() / '.idapro'))])
@@ -129,7 +157,7 @@ def run_ida(directory, loader, idat, image, report):
 
 
 if __name__ == '__main__':
-    name, dump, loader, idat, *bun = sys.argv[1:]
+    name, dump, loader, plugin, idat, *bun = sys.argv[1:]
     source = Path(__file__).with_name(name + '.ts').resolve()
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -138,6 +166,9 @@ if __name__ == '__main__':
         path = directory / 'image.bin'
         path.write_bytes(extract(executable))
         report = inspect_image(dump, path, expected_values(name, source))
-        run_ida(directory, loader, idat, path, report)
+        if name == 'direct':
+            inspect_direct_calls(dump, path, report)
+            report['pseudocode'] = True
+        run_ida(directory, loader, idat, path, report, plugin)
         if name == 'loop':
             check_lookalikes(directory / 'probe', path, loader, idat, report)

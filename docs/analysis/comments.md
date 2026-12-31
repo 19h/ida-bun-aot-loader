@@ -35,6 +35,9 @@ Two texts need care.
 - A source position belongs to a call or to an instruction that can fault. Instructions between two
   positions belong to neither.
 
+A [direct call of a native function](README.md#calls-of-native-functions) has the name of the built-in, such as
+`foo.ts:9:9 | console.log`. The name is left out if the source text already has it.
+
 The loader cuts a comment of more than 1,020 bytes and ends it with `...`.
 
 ## At functions

@@ -198,6 +198,32 @@ bool leaves_test_of_result(const StubTables& tables, StubKey key, bool is_form_k
         || (family.name == "BinaryOperation" && form == "BitAndAfterInt32Check");
 }
 
+// The engine states no operands for the stub that calls the C function of a native binding, since it only gives on what
+// its caller has put in the registers for C. With the frame of a host function that is always the same:
+// function(JSGlobalObject*, const JSValue* arguments, unsigned count, JSValue this, JSValue callee). In the other forms, it
+// depends on the function.
+std::vector<Argument> arguments_of_direct_call(
+    const StubTables& tables, StubKey key, bool is_form_known, const StubEffects& effects, bool is_x86)
+{
+    const StubFamily& family = tables.family(key);
+    if (!is_form_known || family.name != "CallDirectFunction" || !family.form_count
+        || tables.names->forms[family.first_form + key.form()] != "WithHostFrame")
+        return {};
+    static constexpr std::array<uint8_t, 5> on_x86 { x86::rdi, x86::rsi, x86::rdx, x86::rcx, x86::r8 };
+    static constexpr std::array<uint8_t, 5> on_arm64 { 0, 1, 2, 3, 4 };
+    const std::array<uint8_t, 5>& registers = is_x86 ? on_x86 : on_arm64;
+    // The function gets them as they are.
+    if (std::ranges::any_of(registers, [&](uint8_t reg) { return !((effects.taken | effects.passed) >> reg & 1); }))
+        return {};
+    return {
+        { registers[4], "callee", ValueType::JSValue, Space::JSValue, 0 },
+        { registers[3], "thisValue", ValueType::JSValue, Space::JSValue, 0 },
+        { registers[1], "arguments", ValueType::Pointer, Space::Unknown, 0, "const JSValue *" },
+        { registers[2], "argumentCount", ValueType::UInt32, Space::Unknown, 0 },
+        { registers[0], "globalObject", ValueType::Pointer, Space::Unknown, 0, "JSGlobalObject *" },
+    };
+}
+
 } // namespace
 
 std::string register_name(bool is_x86, unsigned index)
@@ -255,7 +281,7 @@ std::optional<Signature> signature_of_stub(const StubTables& tables, StubKey key
     if (!signature || details.immediate == ImmediateKind::RuntimeTableOffset)
         return std::nullopt;
 
-    Signature result;
+    Signature result { .arguments = arguments_of_direct_call(tables, key, !is_family, effects, is_x86) };
     if (signature->has_calling_convention) {
         const CallRegisters& registers = call_registers(is_x86);
         const std::optional<size_t> count = count_of_arguments(family, key, !is_family, registers.arguments.size());
@@ -477,7 +503,7 @@ std::string declaration(const Signature& signature, bool is_x86)
         if (std::ranges::find(names, argument.name) != names.end())
             name += register_name(is_x86, argument.reg);
         names.push_back(argument.name);
-        const std::string_view type = c_name(argument.type, argument.space);
+        const std::string_view type = !argument.c_type.empty() ? argument.c_type : c_name(argument.type, argument.space);
         result += std::format("{}{}{}{}@<{}>", is_first ? "" : ", ", type, type.ends_with('*') ? "" : " ", name,
             place(argument.reg, argument.type));
         is_first = false;

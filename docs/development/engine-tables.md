@@ -74,7 +74,8 @@ mv names.inc src/aot_stub_names.inc
 ```
 
 - Use several large programs of different kinds. An image contains only the stubs that its program needs.
-- For ARM64, add `--target=bun-linux-arm64` to the build.
+- For ARM64, build with an ARM64 Bun, on such a machine or in an [emulator](../../CONTRIBUTING.md#tests). Bun 1.5.0 refuses
+  `--target` for another platform: `--aot can't cross-compile`.
 - Rows for builds without an image in the command are taken over from the present file.
 - The rows of format 6 cannot be generated again. They come from a comparison of one image with the sources.
 - The generator needs the Python package `capstone`.
